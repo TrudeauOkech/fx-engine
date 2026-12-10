@@ -2,10 +2,8 @@ import asyncio
 import logging
 import uuid
 
-from sqlalchemy.orm import Session
-
 from app.correlation import current_correlation_id
-from app.db import get_engine
+from app.db import new_session
 from app.errors import AppError
 from app.provider import get_provider
 from app.services.rates import refresh_rates
@@ -26,7 +24,7 @@ async def refresh_forever(interval: float) -> None:
 
 def _refresh_once() -> None:
     try:
-        with Session(get_engine()) as session:
+        with new_session() as session:
             refresh_rates(session, get_provider())
     except AppError:
         pass  # refresh_rates has already logged the cause

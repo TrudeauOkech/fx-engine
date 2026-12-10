@@ -13,7 +13,7 @@ router = APIRouter(prefix="/rates")
 
 @router.get("")
 def get_rates(session: SessionDep) -> RatesOut:
-    snapshot, freshness = rates.get_latest_snapshot(session)
+    snapshot, freshness, _ = rates.get_latest_snapshot(session)
     spread = rates.spread_for(freshness)
     return RatesOut(
         provider_as_of=snapshot.provider_as_of,

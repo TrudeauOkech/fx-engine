@@ -7,7 +7,7 @@ from typing import Annotated
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from app.currency import Currency
-from app.pricing import Side
+from app.pricing import CENT, Side
 from app.services.rates import Freshness, RefreshOutcome
 
 _AMOUNT = re.compile(r"[0-9]{1,13}(\.[0-9]{1,2})?")
@@ -16,7 +16,7 @@ _AMOUNT = re.compile(r"[0-9]{1,13}(\.[0-9]{1,2})?")
 def _parse_amount(value: object) -> Decimal:
     if not isinstance(value, str) or not _AMOUNT.fullmatch(value):
         raise ValueError("must be a decimal string with at most 2 decimal places")
-    return Decimal(value)
+    return Decimal(value).quantize(CENT)
 
 
 Amount = Annotated[

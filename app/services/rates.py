@@ -2,6 +2,7 @@ import logging
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -21,6 +22,12 @@ class Freshness(StrEnum):
     FRESH = "fresh"
     STALE = "stale"  # quoted with a wider spread
     EXPIRED = "expired"  # not quoted
+
+
+class QuoteTerms(NamedTuple):
+    snapshot: RateSnapshot
+    spread: Decimal
+    now: datetime  # the database's clock, so app server clocks never matter
 
 
 class RefreshOutcome(StrEnum):
@@ -68,7 +75,7 @@ def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
     return RefreshOutcome.RENEWED if fetched.as_of == latest else RefreshOutcome.STORED
 
 
-def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, Freshness]:
+def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, Freshness, datetime]:
     row = session.execute(
         select(RateSnapshot, func.clock_timestamp())
         .order_by(RateSnapshot.provider_as_of.desc())
@@ -77,15 +84,15 @@ def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, Freshness]:
     if row is None:
         raise AppError(503, "rates_unavailable", "No exchange rates are available yet.")
     snapshot, now = row
-    return snapshot, _freshness(snapshot, now)
+    return snapshot, _freshness(snapshot, now), now
 
 
-def get_quote_terms(session: Session) -> tuple[RateSnapshot, Decimal]:
-    """Return the rates and spread to quote with, or refuse if rates have expired."""
-    snapshot, freshness = get_latest_snapshot(session)
+def get_quote_terms(session: Session) -> QuoteTerms:
+    """Return what to quote with, or refuse if rates have expired."""
+    snapshot, freshness, now = get_latest_snapshot(session)
     if freshness is Freshness.EXPIRED:
         raise AppError(503, "rates_expired", "Exchange rates are too old to quote from.")
-    return snapshot, spread_for(freshness)
+    return QuoteTerms(snapshot, spread_for(freshness), now)
 
 
 def spread_for(freshness: Freshness) -> Decimal:

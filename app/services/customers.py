@@ -37,8 +37,5 @@ def credit_balance(
     balance = adjust_balance(session, customer_id, currency, amount)
     if balance is None:
         raise customer_not_found()
-    # Load before commit: the default expire-on-commit would re-read a later value.
-    session.flush()
-    session.expunge(balance)
     session.commit()
     return balance

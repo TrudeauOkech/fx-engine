@@ -15,13 +15,14 @@ import pytest
 from helpers import add_rates
 from prometheus_client import REGISTRY
 from sqlalchemy import event, func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.currency import Currency
-from app.db import get_engine
+from app.db import get_engine, new_session
 from app.errors import AppError
 from app.models import LedgerEntry, Quote, Transaction
+from app.schemas import TransactionOut
 from app.services.customers import create_customer, credit_balance, get_balances
 from app.services.quotes import create_quote
 from app.services.transactions import execute_quote
@@ -500,6 +501,42 @@ def test_error_between_debit_and_credit_changes_nothing(
     assert_error(response, 500, "internal_error")
     assert len(updates) == 2
     assert_untouched(session, customer_id, quote_id)
+
+
+def test_database_failing_right_after_commit_does_not_hide_the_result(
+    session, customer_id, quote_id
+):
+    with new_session() as own_session:
+        transaction = execute_quote(own_session, quote_id, customer_id, "key-1")
+        statements = []
+
+        def record(conn, cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(get_engine(), "before_cursor_execute", record)
+        try:
+            TransactionOut.model_validate(transaction)
+        finally:
+            event.remove(get_engine(), "before_cursor_execute", record)
+
+    assert statements == []  # building the response needs no database
+
+
+def test_waiting_too_long_for_a_lock_changes_nothing(session, customer_id, quote_id):
+    with Session(get_engine()) as holder, new_session() as own_session:
+        holder.execute(text("SELECT 1 FROM quotes FOR UPDATE"))
+        own_session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+
+        with pytest.raises(OperationalError, match="lock timeout"):
+            execute_quote(own_session, quote_id, customer_id, "key-1")
+
+    assert_untouched(session, customer_id, quote_id)
+
+
+def test_connections_have_timeouts(session):
+    settings = ("idle_in_transaction_session_timeout", "lock_timeout")
+    values = [session.scalar(text(f"SHOW {name}")) for name in settings]
+    assert values == ["30s", "10s"]
 
 
 # --- Database backstops ------------------------------------------------------

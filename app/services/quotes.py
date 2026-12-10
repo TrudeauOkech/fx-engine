@@ -3,7 +3,6 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.currency import Currency
@@ -54,7 +53,7 @@ def _price_and_store(
 ) -> Quote:
     if session.get(Customer, customer_id) is None:
         raise customer_not_found()
-    snapshot, spread = get_quote_terms(session)
+    snapshot, spread, now = get_quote_terms(session)
     try:
         priced = price(source, destination, amount, snapshot.usd_rates, spread)
     except SameCurrencyError as exc:
@@ -66,8 +65,6 @@ def _price_and_store(
             422, "amount_too_small", "The converted amount is below the 1.00 minimum."
         ) from exc
 
-    # The database clock also decides expiry, so app server clocks never matter.
-    created_at = session.scalars(select(func.clock_timestamp())).one()
     quote = Quote(
         customer_id=customer_id,
         source_currency=source,
@@ -88,8 +85,8 @@ def _price_and_store(
         ],
         rate_snapshot_id=snapshot.id,
         correlation_id=correlation_id,
-        created_at=created_at,
-        expires_at=created_at + QUOTE_TTL,
+        created_at=now,
+        expires_at=now + QUOTE_TTL,
     )
     session.add(quote)
     session.commit()

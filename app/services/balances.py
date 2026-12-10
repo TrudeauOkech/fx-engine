@@ -24,6 +24,8 @@ def adjust_balance(
         .where(Balance.customer_id == customer_id, Balance.currency == currency)
         .values(amount=Balance.amount + amount)
         .returning(Balance)
+        # Let both ledger entries of a conversion be inserted together at commit.
+        .execution_options(autoflush=False)
     ).one_or_none()
     if balance is not None:
         session.add(

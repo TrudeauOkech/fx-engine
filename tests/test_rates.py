@@ -68,19 +68,20 @@ def test_new_update_becomes_the_latest(session):
     assert refresh(session, rates(NOW, ngn="1500")) == RefreshOutcome.STORED
 
     assert [s.ngn for s in snapshots(session)] == [Decimal("1400"), Decimal("1500")]
-    assert get_quote_terms(session)[0].ngn == Decimal("1500")
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1500")
 
 
 def test_same_timestamp_renews_fetch_time_without_changing_rates(session):
     refresh(session, rates())
     set_age(session, "fetched_at", timedelta(hours=3))
-    assert get_quote_terms(session)[1] == Decimal("0.03")
+    assert get_quote_terms(session).spread == Decimal("0.03")
 
     assert refresh(session, rates(ngn="9999")) == RefreshOutcome.RENEWED
 
     (only,) = snapshots(session)
     assert only.ngn == Decimal("1400")
-    assert get_quote_terms(session) == (only, Decimal("0.01"))
+    terms = get_quote_terms(session)
+    assert (terms.snapshot, terms.spread) == (only, Decimal("0.01"))
 
 
 @pytest.mark.parametrize(
@@ -98,7 +99,7 @@ def test_failed_or_older_update_keeps_the_last_snapshot(session, caplog, failure
     assert "keeping last snapshot" in caplog.text
     (after,) = snapshots(session)
     assert (after.ngn, after.fetched_at) == (Decimal("1400"), fetched_at)
-    assert get_quote_terms(session)[0].ngn == Decimal("1400")
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1400")
 
 
 def test_no_transaction_is_open_during_the_fetch(session):
@@ -145,17 +146,17 @@ def test_old_rates_cost_more(session, column, limit):
     refresh(session, rates())
 
     set_age(session, column, limit - timedelta(minutes=1))
-    assert get_quote_terms(session)[1] == Decimal("0.01")
+    assert get_quote_terms(session).spread == Decimal("0.01")
 
     set_age(session, column, limit + timedelta(seconds=1))
-    assert get_quote_terms(session)[1] == Decimal("0.03")
+    assert get_quote_terms(session).spread == Decimal("0.03")
 
 
 def test_rates_past_the_cutoff_are_refused(session):
     refresh(session, rates())
 
     set_age(session, "provider_as_of", timedelta(hours=35, minutes=59))
-    assert get_quote_terms(session)[1] == Decimal("0.03")
+    assert get_quote_terms(session).spread == Decimal("0.03")
 
     set_age(session, "provider_as_of", timedelta(hours=36, seconds=1))
     with pytest.raises(AppError) as caught:
