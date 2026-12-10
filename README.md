@@ -39,7 +39,7 @@ curl -s $B/customers/$C/balances
 uv run pytest
 ```
 
-178 tests, about 10 seconds, run against a separate `fx_test` database that is recreated each time.
+187 tests, about 10 seconds, run against a separate `fx_test` database that is recreated each time.
 
 | Requirement | Evidence |
 |---|---|
@@ -66,6 +66,17 @@ same key      : statuses {200: 50}, transactions 1, USD 900.00, KES 12877.25 (qu
 different keys: statuses {200: 1, 409: 49}, transactions 1, USD 900.00, KES 12877.25 (quoted 12877.25)
 ```
 
+### Speed
+
+On a laptop, with 50 clients at once:
+
+| Server processes | Quotes | Executions |
+|---|---|---|
+| 1 | 760/s, p99 160 ms | 420/s, p99 220 ms |
+| 4 | 1,210/s, p99 80 ms | 730/s, p99 140 ms |
+
+Each process opens up to 15 database connections, so with PostgreSQL's default limit of 100, run at most six.
+
 ## When things fail
 
 | Failure | Result |
@@ -76,6 +87,8 @@ different keys: statuses {200: 1, 409: 49}, transactions 1, USD 900.00, KES 1287
 | Rate source down or wrong | Keeps the last good rates and logs the cause |
 | Rates stale (source updated > 26 h ago, or no fetch for 2 h) | New quotes use a 3% spread instead of 1% |
 | Rates expired (source updated > 36 h ago) | New quotes get 503; issued quotes still execute at their price |
+| Request waits over 10 s for a lock | 500; nothing changes, and the same request can be retried |
+| Machine loses power mid-request | PostgreSQL releases its locks after 30 s |
 | Database down | `/healthz` returns 503 |
 
 ## Observability
@@ -85,9 +98,9 @@ different keys: statuses {200: 1, 409: 49}, transactions 1, USD 900.00, KES 1287
 Logs are one JSON object per line. An execution carries its quote's request ID as `quote_correlation_id`, linking the two requests. Here, a quote, its execution and a retry:
 
 ```json
-{"time": "2026-12-10T03:47:12.283013+00:00", "level": "INFO", "logger": "app.services.quotes", "event": "quote", "correlation_id": "demo-quote", "outcome": "created", "customer_id": "baaf3b18-d004-4d24-a006-2f7447e5ae58", "quote_id": "2d86e956-ce76-4d86-bfa2-e3bbb214c4b0"}
-{"time": "2026-12-10T03:47:12.304308+00:00", "level": "INFO", "logger": "app.services.transactions", "event": "execution", "correlation_id": "demo-execute", "outcome": "executed", "quote_id": "2d86e956-ce76-4d86-bfa2-e3bbb214c4b0", "customer_id": "baaf3b18-d004-4d24-a006-2f7447e5ae58", "quote_correlation_id": "demo-quote", "transaction_id": "e0bd0527-69e1-4827-a785-2eb8fa393268"}
-{"time": "2026-12-10T03:47:12.314067+00:00", "level": "INFO", "logger": "app.services.transactions", "event": "execution", "correlation_id": "demo-retry", "outcome": "replayed", "quote_id": "2d86e956-ce76-4d86-bfa2-e3bbb214c4b0", "customer_id": "baaf3b18-d004-4d24-a006-2f7447e5ae58", "quote_correlation_id": "demo-quote", "transaction_id": "e0bd0527-69e1-4827-a785-2eb8fa393268"}
+{"time": "2026-12-10T11:36:49.830396+00:00", "level": "INFO", "logger": "app.services.quotes", "event": "quote", "correlation_id": "demo-quote", "customer_id": "5c18d807-cce4-490e-b22a-859fa34cde91", "outcome": "created", "quote_id": "e51c011b-e9ee-4fa1-9342-8577dbe958d1", "spread": "0.01"}
+{"time": "2026-12-10T11:36:49.856307+00:00", "level": "INFO", "logger": "app.services.transactions", "event": "execution", "correlation_id": "demo-execute", "quote_id": "e51c011b-e9ee-4fa1-9342-8577dbe958d1", "customer_id": "5c18d807-cce4-490e-b22a-859fa34cde91", "quote_correlation_id": "demo-quote", "outcome": "executed", "transaction_id": "b9a3433e-49c7-4605-8bc5-cf4badae1496"}
+{"time": "2026-12-10T11:36:49.864994+00:00", "level": "INFO", "logger": "app.services.transactions", "event": "execution", "correlation_id": "demo-retry", "quote_id": "e51c011b-e9ee-4fa1-9342-8577dbe958d1", "customer_id": "5c18d807-cce4-490e-b22a-859fa34cde91", "quote_correlation_id": "demo-quote", "outcome": "replayed", "transaction_id": "b9a3433e-49c7-4605-8bc5-cf4badae1496"}
 ```
 
 Send `X-Request-ID` to choose the ID; otherwise one is generated and returned.
@@ -115,14 +128,11 @@ All optional environment variables:
 - **No check for implausible rates.** If the source sent a rate 10 times too high, the engine would use it.
 - **Startup refresh isn't retried.** If it fails on a new install, quotes return 503 for an hour or until `POST /rates/refresh`.
 - **The ledger isn't checked automatically.** Balances can be rebuilt from it, and tests confirm they match, but nothing compares them in production.
-- **Locks can outlive a machine.** A killed process releases its locks at once, but after a power loss PostgreSQL may hold them until it notices.
 - **Metrics are per process.** With several workers, each scrape sees only one.
-- **Scheduled refreshes that fail on a database error** are logged but not counted.
 
 ## With another day
 
 1. Add a job that checks balances against the ledger.
 2. Reject rates that jump implausibly, and add a second rate source.
-3. Set database timeouts so a dead machine can't hold locks.
-4. Retry failed refreshes sooner, and alert on rate age.
-5. Run sustained load tests to find the throughput limit.
+3. Retry failed refreshes sooner, and alert on rate age.
+4. Run sustained load tests on production-like hardware.
