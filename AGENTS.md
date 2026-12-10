@@ -1,66 +1,67 @@
 # Agent instructions
 
-You are implementing the FX engine defined in `SPEC.md`. Read it before any task. It is the source of truth for behaviour; this file covers how to work.
+You are building the FX engine described in `SPEC.md`. Read `SPEC.md` before every task. It says what the engine must do. This file says how to work.
 
 ## When to stop and ask
-- `SPEC.md` is ambiguous, contradicts itself, or cannot be implemented as written. Explain the problem and propose an option; do not substitute another approach.
-- A change would alter an invariant, a constraint, the API or a dependency choice.
-- You would need to edit `SPEC.md`. Never do so without approval.
+Stop and ask if:
+- `SPEC.md` is unclear, contradicts itself, or cannot be built as written. Explain the problem and suggest a solution. Do not use a different approach without asking.
+- A change would affect an invariant, a constraint, the API or a dependency choice.
+- You need to edit `SPEC.md`. Never edit it without approval.
 
-Otherwise proceed, and state any small assumption in your report.
+In all other cases, continue. Put any small assumptions in your report.
 
 ## Stack
-Python 3.12, FastAPI, Pydantic, SQLAlchemy 2.0, Alembic, PostgreSQL, HTTPX, pytest, Hypothesis, Docker Compose. Ask before adding anything else.
+Python 3.12, FastAPI, Pydantic, SQLAlchemy 2.0, Alembic, PostgreSQL, HTTPX, pytest, Hypothesis, Docker Compose. Ask before you add anything else.
 
 ## Code structure
-- Routes parse input, call a service and return the result. No business logic or queries in routes.
-- Pricing (spread, routing, rounding) is pure functions: no database, clock or network.
-- Services own transaction boundaries. Commit once per operation, in the service.
-- The rate provider sits behind one small interface so tests can make it fail.
-- Schema changes go through Alembic. Never use `create_all`, including in tests.
-- No speculative abstractions, dead code or placeholders.
+- Routes read the input, call a service and return the result. Do not put business logic or queries in routes.
+- Pricing (spread, routing, rounding) uses pure functions only: no database, clock or network.
+- Services control transactions. Each operation commits once, in the service.
+- Put the rate provider behind one small interface, so that tests can make it fail.
+- Use Alembic for all schema changes. Never use `create_all`, including in tests.
+- Do not add code for possible future needs, dead code or placeholders.
 
 ## Rules that are easy to break
 **Money**
-- No `float` anywhere near an amount or rate, including JSON parsing: decode provider responses with `parse_float=Decimal`.
-- Never build a `Decimal` from a `float`. Quantize only the final credit.
-- Persist the rates and amounts used; never reprice an issued quote.
+- Never use `float` for an amount or a rate. This includes JSON: read provider responses with `parse_float=Decimal`.
+- Never make a `Decimal` from a `float`. Quantize only the final credit.
+- Save the rates and amounts used. Never reprice a quote after it is issued.
 
 **Transactions**
-- Follow the step order in the Execution section of `SPEC.md` exactly. Moving the idempotency lookup or the expiry check reintroduces a known bug.
-- Read balances after locking their rows. SQLAlchemy can return a stale cached object, so use `populate_existing()` when locking a row already loaded.
-- Use `clock_timestamp()` for expiry, not `now()`, which is fixed at transaction start.
-- Application checks give good errors; database constraints are the guarantee. Keep both.
-- Catch `IntegrityError` by constraint name. Never turn an unknown one into a 409.
-- No network calls inside a transaction.
+- Follow the steps in the Execution section of `SPEC.md` in the exact order. If you move the idempotency lookup or the expiry check, a known bug comes back.
+- Lock balance rows first, then read them. SQLAlchemy can return an old cached object, so use `populate_existing()` when you lock a row that is already loaded.
+- Use `clock_timestamp()` for expiry. Do not use `now()`, because it stays fixed at the start of the transaction.
+- Application checks give clear errors. Database constraints give the guarantee. Keep both.
+- Catch `IntegrityError` by constraint name. Never return 409 for an unknown one.
+- Do not make network calls inside a transaction.
 
 **Errors and logs**
-- Never swallow an exception or return a fallback rate.
-- Never send database or provider error text to clients, or log secrets.
+- Never hide an exception or return a fallback rate.
+- Never send error text from the database or provider to clients. Never log secrets.
 
 ## Tests
-- Write tests with the feature, in the same commit.
-- Run against PostgreSQL. Never mock the database, a lock or a race under test.
-- Concurrency tests need real parallel connections released together, not one shared session.
-- Assert on final balances and transaction rows, not just status codes.
-- Compute expected prices independently. Do not call the function under test to get the expected value.
-- For each concurrency or atomicity test, remove the protection once and confirm the test fails. Restore it and report what you saw.
-- Never delete, skip or loosen a failing test to get a pass.
+- Write the tests with the feature, in the same commit.
+- Use PostgreSQL. Never mock the database, or a lock or race that you are testing.
+- Concurrency tests need real parallel connections that start together, not one shared session.
+- Check final balances and transaction rows, not only status codes.
+- Calculate expected prices separately. Do not use the function you are testing to get the expected value.
+- For each concurrency or atomicity test, remove the protection once and make sure that the test fails. Then restore the protection and report what you saw.
+- Never delete, skip or weaken a failing test to make it pass.
 
 ## Workflow
-1. State the plan in a few lines: files, tests, risks.
-2. Implement one vertical slice.
-3. Run the full test suite. Do not start the next slice while anything fails.
-4. Report what changed, the actual test output, and anything unverified or uncertain.
+1. Write a plan in a few lines: files, tests, risks.
+2. Build one small, complete part.
+3. Run all the tests. Do not start the next part while any test fails.
+4. Report what changed, the real test output, and anything you did not test or are not sure about.
 
-Commit only when asked, one logical change per commit.
+Commit only when asked. Make one logical change in each commit.
 
 ## `planted_bugs/`
-Third-party code under review. Never edit it, import it or copy from it. Put reproduction tests elsewhere.
+This is code from someone else that we are reviewing. Never edit it, import it or copy from it. Put tests that show its bugs in a different folder.
 
-When reviewing it, report only defects you can trace to a concrete failure. Label anything unproven as unconfirmed, and leave out style preferences.
+Report a bug only if you can show a real failure that it causes. Mark anything you have not proved as unconfirmed. Do not report style preferences.
 
 ## Honesty
-- Never claim a test passed, or a behaviour works, without running it.
-- Never invent output, timings or history for `README.md`, `DECISIONS.md` or `REVIEW.md`.
-- If you find your own earlier work was wrong, say so plainly; those mistakes belong in `DECISIONS.md`.
+- Never say that a test passed, or that something works, if you did not run it.
+- Never invent output, times or history for `README.md`, `DECISIONS.md` or `REVIEW.md`.
+- If you find that your earlier work was wrong, say so clearly. Put these mistakes in `DECISIONS.md`.

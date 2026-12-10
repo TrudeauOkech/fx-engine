@@ -1,70 +1,74 @@
 # FX Engine: Technical Specification
 
-Quotes and executes conversions between customer balances in USD, EUR, KES and NGN. FastAPI, PostgreSQL. Financial correctness outranks availability and speed.
+The service gives customers a price (a quote) to convert money between USD, EUR, KES and NGN. It then executes the quote on their balances. It uses FastAPI and PostgreSQL. Correct money is more important than uptime or speed.
 
-**Out of scope:** auth, payment rails, settlement, liquidity, streaming rates.
+**Not included:** login, payments to or from banks, settlement, our own currency supply, live rates.
 
 ## Money and rounding
-- Python `Decimal` and Postgres `NUMERIC` only. JSON amounts are strings; JSON numbers are rejected.
-- All four currencies have 2 minor units. Source amounts must be positive, with at most 2 decimals and no more than 10^12.
-- Only the final credit is rounded, with **`ROUND_HALF_UP`**. It must be **at least 1.00** before rounding, or the quote is rejected: on tiny amounts rounding beats the spread (6.95 NGN → $0.01 → 13.61 NGN). From 1.00 up, a spread of 0.5% or more (enforced) always costs more than rounding can give.
+- Python `Decimal` and Postgres `NUMERIC` only. In JSON, amounts must be strings. Numbers are rejected.
+- All four currencies have 2 decimal places. The amount to convert must be more than 0 and at most 10^12, with at most 2 decimals.
+- Round only the final credit, with **`ROUND_HALF_UP`**.
+- The credit must be **at least 1.00** before rounding. If not, reject the quote. On very small amounts, rounding can give more than the spread takes (6.95 NGN → $0.01 → 13.61 NGN). From 1.00, a spread of at least 0.5% always takes more than rounding gives. The service does not allow a lower spread.
 
 ## Rates, spread and routing
-- Sources: open.er-api.com (USD base, updated daily), with FloatRates as backup. Both are fetched on each refresh. The backup is used only if the main source fails, is older than stored, or is > 26 h old. One immutable set of mid rates is stored per provider update, with its source.
-- Priced pairs: USD/EUR, USD/KES, USD/NGN, EUR/KES, EUR/NGN. EUR pairs are derived from the USD table.
+- The main source is open.er-api.com (USD base, updated daily). The backup is FloatRates. Each refresh fetches both. Use the backup only if the main source fails, is older than the stored rates, or is > 26 h old.
+- Each source update is stored as one snapshot: its mid rates, its source and its time. The rates in a snapshot never change.
+- Priced pairs: USD/EUR, USD/KES, USD/NGN, EUR/KES, EUR/NGN. EUR pairs are calculated from the USD rates.
 - `bid = mid × 0.99`, `ask = mid × 1.01` (1% spread, configurable). Selling the base pays `amount × bid`; buying it pays `amount / ask`.
-- **Only KES↔NGN crosses, always through USD.** Spreads do not compound: the first leg is at mid, the second pays the spread, with no rounding between: `amount / mid(in) × bid(out)`.
+- **Only KES↔NGN is a cross pair. It always goes through USD.** The customer pays the spread once: the first step uses the mid rate, and the second step pays the spread. Do not round between the steps: `amount / mid(in) × bid(out)`.
 
-| Rate-source condition | Behaviour |
+| Rate condition | What the service does |
 |---|---|
-| One source down, slow (> 5 s), malformed, missing a currency or rate ≤ 0 | Use the other; log and count the failure |
-| Both sources unusable, or older than stored | Keep the last snapshot; log and count the failure |
-| Any rate moves > 10% from the last snapshot | Use only if the other source agrees within 5% on every rate; otherwise keep the last snapshot |
-| No snapshot yet | Both sources must agree within 5%; if only one responds, use it |
-| Same provider timestamp | Keep the rates; renew `fetched_at` |
-| Stale: `fetched_at` > 2 h or `provider_as_of` > 26 h old | New quotes use a 3% spread |
-| Expired: `provider_as_of` > 36 h old, or no snapshot | New quotes return 503; issued quotes still execute |
+| One source is down, slow (> 5 s), sends bad data, misses a currency, or sends a rate ≤ 0 | Use the other source. Log and count the failure |
+| Neither source can be used, or both are older than the stored rates | Keep the last snapshot. Log and count the failure |
+| Any rate moves > 10% from the last snapshot | Use the new rates only if the other source is within 5% for every currency. If not, keep the last snapshot |
+| No snapshot yet | Both sources must be within 5% of each other. If only one responds, use it |
+| The source time is the same as in the last snapshot | Keep the rates. Update `fetched_at` |
+| Old: `fetched_at` > 2 h ago, or `provider_as_of` (the source time) > 26 h ago | New quotes use a 3% spread |
+| Too old: `provider_as_of` > 36 h ago, or no snapshot | New quotes return 503. Existing quotes still execute |
 
-Refresh runs hourly. After a failure it retries in 1 minute, doubling each time up to an hour. It never runs inside a financial transaction.
+Rates refresh every hour. After a failure, try again after 1 minute, then double the wait each time, up to 1 hour. Never refresh rates inside a transaction that moves money.
 
 ## Quotes
-A quote stores its customer, amounts, rate, route, snapshot and correlation ID; execution never reprices it. It is single-use and valid while `now < created_at + 60 s`. Balance is checked at execution, not at quote time.
+A quote stores its customer, amounts, rate, route, snapshot and correlation ID. After that, execution never reprices it. A quote works once, and only while `now < created_at + 60 s`. The balance is checked at execution, not when the quote is made.
 
 ## Execution
-One `READ COMMITTED` transaction:
-1. Lock the quote (`FOR UPDATE`). Missing or another customer's: 404.
-2. Look up `(customer, idempotency key)`. Same quote: return the original result, even if now expired. Different quote: 409.
-3. Already executed: 409.
-4. Lock both balances in currency-code order. Expired by `clock_timestamp()`, read once every lock is held: 410. Insufficient funds: 409.
-5. Insert the transaction, debit, credit, mark the quote executed, commit.
+Use one `READ COMMITTED` transaction, with the steps in this order:
+1. Lock the quote (`FOR UPDATE`). If it does not exist or belongs to another customer: 404.
+2. Look up `(customer, idempotency key)`. Same quote: return the original result, even if the quote has expired. Different quote: 409.
+3. If the quote is already executed: 409.
+4. Lock both balances, in order of currency code. Then read `clock_timestamp()`, after all locks are held. If the quote has expired: 410. If there is not enough money: 409.
+5. Save the transaction, debit, credit, mark the quote as executed, then commit.
 
-The lookup follows the lock so that concurrent retries see the winner's result. Any failure, including process death, rolls everything back, leaving the quote and key reusable. If a commit's outcome is unknown, the client retries with the same key. Waiting over 10 s for a lock fails the request; a transaction idle for 30 s is ended and its locks released.
+- **Why step 2 is after step 1:** parallel retries wait for the lock, then see the result of the first request.
+- **Failures:** any failure, including a stopped process, undoes everything. The quote and key can be used again. If the client does not know the result, it sends the same key again.
+- **Timeouts:** a request that waits over 10 s for a lock fails. PostgreSQL ends a transaction that is idle for 30 s and releases its locks.
 
-**Invariants, with database backstops**
+**Invariants (rules that must always be true), and the database rules that protect them**
 - A quote executes at most once: `UNIQUE(quote_id)` on transactions.
-- A key maps to one execution: `UNIQUE(customer_id, idempotency_key)`. A violation returns 409.
-- Balances never go negative: `CHECK (amount >= 0)`.
-- Every balance change, including test credits, adds a ledger entry in the same transaction, so balances can be rebuilt from history.
+- A customer's key belongs to one execution: `UNIQUE(customer_id, idempotency_key)`. Breaking this returns 409.
+- A balance is never below zero: `CHECK (amount >= 0)`.
+- Every balance change, including test credits, adds a ledger entry in the same transaction. The ledger can always be used to calculate the balances again.
 - Debit and credit equal the quoted amounts, and both commit or neither does.
 
 ## API
 | Endpoint | Purpose |
 |---|---|
-| `POST /customers` | Create, with four zero balances |
-| `GET /customers/{id}/balances` · `POST /customers/{id}/balances/credit` | View · test credit |
-| `GET /rates` · `POST /rates/refresh` | Inspect · refresh |
-| `POST /quotes` · `GET /quotes/{id}` | Create · view |
-| `POST /quotes/{id}/execute` | Body: `customer_id`, `idempotency_key` |
-| `GET /transactions/{id}` | View |
-| `GET /healthz` · `GET /metrics` | Health (503 if the database is down) · Prometheus |
+| `POST /customers` | Create a customer, with four zero balances |
+| `GET /customers/{id}/balances` · `POST /customers/{id}/balances/credit` | View balances · add test money |
+| `GET /rates` · `POST /rates/refresh` | View rates · refresh rates |
+| `POST /quotes` · `GET /quotes/{id}` | Create a quote · view a quote |
+| `POST /quotes/{id}/execute` | Execute a quote. Body: `customer_id`, `idempotency_key` |
+| `GET /transactions/{id}` | View a transaction |
+| `GET /healthz` · `GET /metrics` | Health (503 if the database is down) · numbers for Prometheus |
 
-Other errors: 422 invalid input, 404 unknown ID, 500 without internals. Body: `{"error": {"code", "message", "correlation_id"}}`.
+Other errors: 422 invalid input, 404 unknown ID, 500 for an internal error, with no internal details. Body: `{"error": {"code", "message", "correlation_id"}}`.
 
-**Tracing:** JSON logs carry `X-Request-ID` (accepted or generated). Execute also logs the quote's saved ID, linking the two.
+**Tracing:** JSON logs include the `X-Request-ID` header. If the client does not send one, the service makes one. An execution also logs the ID saved with the quote, to connect the two.
 
-## Acceptance (all against PostgreSQL)
-- Hypothesis: all 12 directed pairs match independently computed values, and no round trip on one snapshot profits.
+## Required tests (all on PostgreSQL)
+- Hypothesis: all 12 currency directions match values calculated separately, and no round trip on one snapshot profits.
 - N parallel executions of one quote, with the same key and with different keys, move money exactly once.
-- Parallel quotes on one balance never overdraw it.
-- Killing the process between debit and credit leaves balances and quote unchanged.
-- Each rate-source condition above is demonstrated.
+- Parallel quotes on one balance never take it below zero.
+- If the process stops between the debit and the credit, the balances and quote do not change.
+- Each rate condition above has a test.
