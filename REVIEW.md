@@ -2,7 +2,7 @@
 
 **Recommendation: request changes.** Five bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
 
-The PR is also incomplete: it has no customers or balances, so executing a quote records a transaction but moves no money. `/healthz` and `/metrics` are missing too. Below, "loses money" means once these transactions drive real balances.
+**Also blocking, as missing work rather than a bug:** there are no customers or balances. Executing a quote records a transaction but moves no money, and anyone with a quote ID can execute it. This breaks the spec's core rule, "Debit and credit equal the quoted amounts, and both commit or neither does." `/healthz` and `/metrics` are missing too. Below, "loses money" means once these transactions drive real balances.
 
 **How I reviewed it:** I used Claude Code to read the code and write reproductions, run against an unmodified copy over real HTTP where timing matters. Every numbered finding was reproduced. Of the fixes, I tested 1, 2 and 3.
 
@@ -34,7 +34,9 @@ There is no `KES/USD` rate, so the code falls back to `USD/KES` and multiplies b
 if "USD" not in (from_ccy, to_ccy):
     return self._effective_rate(from_ccy, "USD") * self._effective_rate("USD", to_ccy)
 ```
-**Spec:** Rates, spread and routing.
+This charges the spread on both legs. Our spec charges it once, so agree the price before merging.
+
+**Breaks `SPEC.md`:** KES↔NGN must be `amount / mid(in) × bid(out)`.
 
 ### 2. Parallel requests execute one quote several times
 `fx.py:112-159`, `db.py:41`
@@ -49,7 +51,7 @@ UPDATE quotes SET executed = 1, executed_at = ? WHERE id = ? AND executed = 0
 ```
 If no row changes, reject the request. Add `UNIQUE` to `transactions.quote_id` as a backstop. With both, 20 of 20 quotes executed once.
 
-**Spec:** "A quote executes at most once."
+**Breaks `SPEC.md`:** "A quote executes at most once", backed by `UNIQUE(quote_id)`.
 
 ### 3. The spread is paid to the customer, so round trips profit
 `fx.py:185, 189-190`
@@ -60,7 +62,7 @@ Direct pairs use `sell` (mid + 0.5%), so the customer receives *more* than mid. 
 
 **Fix:** `direct["buy"]`, and `1 / inverse["sell"]`. With fixes 1 and 3, every round trip loses money as it should. `test_rate_lookup_uses_provider` asserts the wrong side and must change too.
 
-**Spec:** Rates, spread and routing. Acceptance: no round trip profits.
+**Breaks `SPEC.md`:** "Selling the base pays `amount × bid`; buying it pays `amount / ask`", and "no round trip on one snapshot profits".
 
 ### 4. Execution ignores the quoted price
 `fx.py:126-132`
@@ -71,7 +73,7 @@ Execution recalculates the amount from current rates instead of using the stored
 
 **Fix:** use the stored `rate` and `final_amount`. **Fix 5 first or together:** this makes the floating-point quote the amount actually paid.
 
-**Spec:** "execution never reprices it."
+**Breaks `SPEC.md`:** "execution never reprices it".
 
 ### 5. Quotes are calculated in floating point
 `fx.py:60`
@@ -82,7 +84,7 @@ The module says it uses only `Decimal`, but this line converts both values to `f
 
 **Fix:** `(amount * rate).quantize(QUANTUM, rounding=ROUND_HALF_UP)`
 
-**Spec:** "`Decimal` and Postgres `NUMERIC` only."
+**Breaks `SPEC.md`:** "Python `Decimal` and Postgres `NUMERIC` only".
 
 ## Majors
 
@@ -95,7 +97,7 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Fix:** store the quote and customer with the key, unique per customer. Return 409 if the quote differs.
 
-**Spec:** Execution, step 2.
+**Breaks `SPEC.md`:** Execution step 2, "Different quote: 409".
 
 ### 7. Stale rates are quoted, and refresh hides it
 `rates.py:36-40`, `fx.py:51`
@@ -104,9 +106,9 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Impact:** we'd keep selling at old prices while monitoring shows fresh ones. After a sharp NGN or KES move, customers could trade against us at the old rate.
 
-**Fix:** connect the feed, update the timestamp only after a successful fetch, and refuse quotes when rates are too old.
+**Fix:** connect the feed, update the timestamp only after a successful fetch, and check rate age on every quote.
 
-**Spec:** the rate-source failure table.
+**Breaks `SPEC.md`:** stale rates (over 26 h) must be quoted at a 3% spread, and expired rates (over 36 h) refused.
 
 ### 8. Parallel retries with one key get errors
 `fx.py:102-110, 172-177`
@@ -117,17 +119,17 @@ The key is checked in one transaction and saved in another. Parallel retries all
 
 **Fix:** with fix 2 in place, look the key up again after losing the update, and return the saved response.
 
-**Spec:** Execution, step 2.
+**Breaks `SPEC.md`:** Execution step 2, "Same quote: return the original result".
 
 ## Minors
 
-**9. Amount validation** (`app.py:48`, `fx.py:54`). `"abc"`, `"NaN"` and `"1e30"` return 500, because `InvalidOperation` is not a `ValueError`. Separately, 0.60 KES is quoted as 0.00 USD, taking the customer's money for nothing. Validate the amount, and set a minimum.
+**9. Amount validation** (`app.py:48`, `fx.py:54`). `"abc"`, `"NaN"` and `"1e30"` return 500, because `InvalidOperation` is not a `ValueError`. Separately, 0.60 KES is quoted as 0.00 USD, taking the customer's money for nothing. Validate the amount, and set a minimum. *Breaks `SPEC.md`:* at most 2 decimals, and a credit of at least 1.00.
 
 **10. Running the tests deletes the app's database** (`db.py:8, 24-28`). Tests use the same `fx.db` and delete it before each one, so running `pytest` on a deployed machine erases the transaction history. Use a separate path.
 
-**11. Request IDs are lost** (`app.py:26-30, 57, 74`). They're only logged on a crash, so a quote can't be traced to its execution. Log and return them.
+**11. Request IDs are lost** (`app.py:26-30, 57, 74`). They're only logged on a crash, so a quote can't be traced to its execution. Log and return them. *Breaks `SPEC.md`:* Tracing.
 
-**12. Debug mode is on** (`app.py:95`). `python app.py`, the documented way to run it, serves Flask's interactive console. It's PIN-protected and local-only, so this is minor unless the app is exposed. Turn it off by default.
+**12. Debug mode is on** (`app.py:95`). `python app.py`, the documented way to run it, serves Flask's interactive console. It's PIN-protected and local-only, so this is minor unless the app is exposed. Turn it off by default. Findings 10 and 12 are outside the spec.
 
 ## Looked at and not flagged
 - **`ROUND_HALF_UP`:** a valid, documented choice, and the one my engine uses.
