@@ -20,6 +20,10 @@ def customer_not_found() -> AppError:
     return AppError(404, "customer_not_found", "Customer not found.")
 
 
+def quote_not_found() -> AppError:
+    return AppError(404, "quote_not_found", "Quote not found.")
+
+
 def _response(request: Request, status: int, code: str, message: str) -> JSONResponse:
     correlation_id = request.state.correlation_id
     return JSONResponse(

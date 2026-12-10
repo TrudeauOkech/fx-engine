@@ -101,3 +101,23 @@ class QuoteOut(BaseModel):
     rate_snapshot_id: uuid.UUID
     created_at: datetime
     expires_at: datetime
+    executed_at: datetime | None
+
+
+class ExecuteIn(BaseModel):
+    customer_id: uuid.UUID
+    # Visible ASCII only: PostgreSQL text cannot hold a NUL, for one.
+    idempotency_key: str = Field(pattern=r"^[!-~]{1,255}$")
+
+
+class TransactionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    quote_id: uuid.UUID
+    customer_id: uuid.UUID
+    source_currency: Currency
+    destination_currency: Currency
+    source_amount: Decimal
+    destination_amount: Decimal
+    executed_at: datetime

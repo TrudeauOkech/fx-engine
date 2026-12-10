@@ -106,3 +106,28 @@ class Quote(Base):
     correlation_id: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Transaction(Base):
+    """One executed quote. Rows are never updated."""
+
+    __tablename__ = "transactions"
+    __table_args__ = (
+        UniqueConstraint("quote_id", name="uq_transactions_quote_id"),
+        UniqueConstraint(
+            "customer_id",
+            "idempotency_key",
+            name="uq_transactions_customer_id_idempotency_key",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    quote_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("quotes.id"))
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(255))
+    source_currency: Mapped[str] = mapped_column(String(3))
+    destination_currency: Mapped[str] = mapped_column(String(3))
+    source_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
+    destination_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
+    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -3,21 +3,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from helpers import add_rates
 from prometheus_client import REGISTRY
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.models import Quote, RateSnapshot
+from app.models import Quote
 from app.services.customers import create_customer
-
-
-def add_rates(session, as_of, eur="0.8", kes="130", ngn="1400"):
-    snapshot = RateSnapshot(
-        provider_as_of=as_of, eur=Decimal(eur), kes=Decimal(kes), ngn=Decimal(ngn)
-    )
-    session.add(snapshot)
-    session.commit()
-    return snapshot.id
 
 
 @pytest.fixture

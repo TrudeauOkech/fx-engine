@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.currency import Currency
-from app.errors import AppError, customer_not_found
+from app.errors import AppError, customer_not_found, quote_not_found
 from app.metrics import QUOTES
 from app.models import Customer, Quote
 from app.pricing import AmountTooSmallError, SameCurrencyError, price
@@ -91,5 +91,5 @@ def _price_and_store(
 def get_quote(session: Session, quote_id: uuid.UUID) -> Quote:
     quote = session.get(Quote, quote_id)
     if quote is None:
-        raise AppError(404, "quote_not_found", "Quote not found.")
+        raise quote_not_found()
     return quote

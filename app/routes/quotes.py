@@ -2,10 +2,10 @@ import uuid
 
 from fastapi import APIRouter, Request
 
-from app.models import Quote
+from app.models import Quote, Transaction
 from app.routes.deps import SessionDep
-from app.schemas import QuoteIn, QuoteOut
-from app.services import quotes
+from app.schemas import ExecuteIn, QuoteIn, QuoteOut, TransactionOut
+from app.services import quotes, transactions
 
 router = APIRouter(prefix="/quotes")
 
@@ -25,3 +25,12 @@ def create_quote(body: QuoteIn, request: Request, session: SessionDep) -> Quote:
 @router.get("/{quote_id}", response_model=QuoteOut)
 def get_quote(quote_id: uuid.UUID, session: SessionDep) -> Quote:
     return quotes.get_quote(session, quote_id)
+
+
+@router.post("/{quote_id}/execute", response_model=TransactionOut)
+def execute_quote(
+    quote_id: uuid.UUID, body: ExecuteIn, session: SessionDep
+) -> Transaction:
+    return transactions.execute_quote(
+        session, quote_id, body.customer_id, body.idempotency_key
+    )
