@@ -35,7 +35,7 @@ One `READ COMMITTED` transaction:
 4. Lock both balances in currency-code order. Expired by `clock_timestamp()`, read once every lock is held: 410. Insufficient funds: 409.
 5. Insert the transaction, debit, credit, mark the quote executed, commit.
 
-The lookup follows the lock so that concurrent retries see the winner's result. Any failure, including process death, rolls everything back, leaving the quote and key reusable. If a commit's outcome is unknown, the client retries with the same key.
+The lookup follows the lock so that concurrent retries see the winner's result. Any failure, including process death, rolls everything back, leaving the quote and key reusable. If a commit's outcome is unknown, the client retries with the same key. Waiting over 10 s for a lock fails the request; a transaction idle for 30 s is ended and its locks released.
 
 **Invariants, with database backstops**
 - A quote executes at most once: `UNIQUE(quote_id)` on transactions.
