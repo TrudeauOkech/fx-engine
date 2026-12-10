@@ -8,7 +8,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from app.currency import Currency
 from app.pricing import Side
-from app.services.rates import RefreshOutcome
+from app.services.rates import Freshness, RefreshOutcome
 
 _AMOUNT = re.compile(r"[0-9]{1,13}(\.[0-9]{1,2})?")
 
@@ -62,7 +62,7 @@ class PairRateOut(BaseModel):
 class RatesOut(BaseModel):
     provider_as_of: datetime
     fetched_at: datetime
-    stale: bool
+    freshness: Freshness
     spread: Decimal
     pairs: list[PairRateOut]
 

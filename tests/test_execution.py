@@ -162,14 +162,14 @@ def test_whole_balance_can_be_spent(client, session):
     assert held(session, customer_id) == balances(KES="12870.00")
 
 
-def test_issued_quote_executes_at_its_price_after_rates_change_and_go_stale(
+def test_issued_quote_executes_at_its_price_after_rates_change_and_expire(
     client, session, customer_id, quote_id
 ):
     add_rates(session, datetime.now(UTC) - timedelta(minutes=1), kes="500")
     session.execute(
         text(
-            "UPDATE rate_snapshots SET fetched_at = clock_timestamp()"
-            " - interval '3 hours'"
+            "UPDATE rate_snapshots SET provider_as_of = provider_as_of"
+            " - interval '40 hours'"
         )
     )
     session.commit()

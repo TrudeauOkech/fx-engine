@@ -143,24 +143,37 @@ def test_no_rates_means_no_quote(ask, session):
     assert quote_count(session) == 0
 
 
-@pytest.mark.parametrize(
-    ("column", "age"),
-    [("fetched_at", timedelta(hours=2)), ("provider_as_of", timedelta(hours=48))],
-)
-def test_stale_rates_block_new_quotes_but_issued_ones_stay_readable(
-    client, ask, session, snapshot_id, column, age
-):
-    issued = ask().json()
+def set_rate_age(session, age):
     session.execute(
-        text(f"UPDATE rate_snapshots SET {column} = clock_timestamp() - :age"),
+        text("UPDATE rate_snapshots SET provider_as_of = clock_timestamp() - :age"),
         {"age": age},
     )
     session.commit()
 
+
+def test_stale_rates_are_quoted_with_the_wider_spread(
+    client, ask, session, snapshot_id
+):
+    issued = ask().json()
+    set_rate_age(session, timedelta(hours=30))
+
+    quote = ask().json()
+
+    assert quote["destination_amount"] == "12610.00"  # 100 * 130 * 0.97
+    assert Decimal(quote["spread"]) == Decimal("0.03")
+    assert client.get(f"/quotes/{issued['id']}").json() == issued
+
+
+def test_expired_rates_block_new_quotes_but_issued_ones_stay_readable(
+    client, ask, session, snapshot_id
+):
+    issued = ask().json()
+    set_rate_age(session, timedelta(hours=37))
+
     response = ask()
 
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "rates_stale"
+    assert response.json()["error"]["code"] == "rates_expired"
     assert quote_count(session) == 1
     assert client.get(f"/quotes/{issued['id']}").json() == issued
 

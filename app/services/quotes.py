@@ -6,13 +6,12 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.currency import Currency
 from app.errors import AppError, customer_not_found, quote_not_found
 from app.metrics import QUOTES
 from app.models import Customer, Quote
 from app.pricing import AmountTooSmallError, SameCurrencyError, price
-from app.services.rates import get_fresh_snapshot
+from app.services.rates import get_quote_terms
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +33,9 @@ def create_quote(
     except AppError as exc:
         _record(exc.code, customer_id=customer_id)
         raise
-    _record("created", customer_id=customer_id, quote_id=quote.id)
+    _record(
+        "created", customer_id=customer_id, quote_id=quote.id, spread=quote.spread
+    )
     return quote
 
 
@@ -53,8 +54,7 @@ def _price_and_store(
 ) -> Quote:
     if session.get(Customer, customer_id) is None:
         raise customer_not_found()
-    snapshot = get_fresh_snapshot(session)
-    spread = get_settings().spread
+    snapshot, spread = get_quote_terms(session)
     try:
         priced = price(source, destination, amount, snapshot.usd_rates, spread)
     except SameCurrencyError as exc:

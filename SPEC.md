@@ -19,7 +19,8 @@ Quotes and executes conversions between customer balances in USD, EUR, KES and N
 |---|---|
 | Down, slow (> 5 s), malformed, missing a currency, rate ≤ 0, or older than stored | Keep the last snapshot; log and count the failure |
 | Same provider timestamp | Keep the rates; renew `fetched_at` |
-| No snapshot, `fetched_at` > 2 h old, or `provider_as_of` > 48 h old | New quotes return 503; issued quotes still execute |
+| Stale: `fetched_at` > 2 h or `provider_as_of` > 26 h old | New quotes use a 3% spread |
+| Expired: `provider_as_of` > 36 h old, or no snapshot | New quotes return 503; issued quotes still execute |
 
 Refresh runs hourly, never inside a financial transaction.
 

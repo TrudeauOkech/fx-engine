@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import func, select
@@ -14,6 +15,12 @@ from app.models import RateSnapshot
 from app.provider import ProviderError, ProviderRates, RateProvider
 
 logger = logging.getLogger(__name__)
+
+
+class Freshness(StrEnum):
+    FRESH = "fresh"
+    STALE = "stale"  # quoted with a wider spread
+    EXPIRED = "expired"  # not quoted
 
 
 class RefreshOutcome(StrEnum):
@@ -61,8 +68,7 @@ def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
     return RefreshOutcome.RENEWED if fetched.as_of == latest else RefreshOutcome.STORED
 
 
-def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, bool]:
-    """Return the newest snapshot and whether it is too old to quote from."""
+def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, Freshness]:
     row = session.execute(
         select(RateSnapshot, func.clock_timestamp())
         .order_by(RateSnapshot.provider_as_of.desc())
@@ -71,19 +77,30 @@ def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, bool]:
     if row is None:
         raise AppError(503, "rates_unavailable", "No exchange rates are available yet.")
     snapshot, now = row
-    return snapshot, _is_stale(snapshot, now)
+    return snapshot, _freshness(snapshot, now)
 
 
-def get_fresh_snapshot(session: Session) -> RateSnapshot:
-    snapshot, stale = get_latest_snapshot(session)
-    if stale:
-        raise AppError(503, "rates_stale", "Exchange rates are too old to quote from.")
-    return snapshot
+def get_quote_terms(session: Session) -> tuple[RateSnapshot, Decimal]:
+    """Return the rates and spread to quote with, or refuse if rates have expired."""
+    snapshot, freshness = get_latest_snapshot(session)
+    if freshness is Freshness.EXPIRED:
+        raise AppError(503, "rates_expired", "Exchange rates are too old to quote from.")
+    return snapshot, spread_for(freshness)
 
 
-def _is_stale(snapshot: RateSnapshot, now: datetime) -> bool:
+def spread_for(freshness: Freshness) -> Decimal:
     settings = get_settings()
-    return (
-        now - snapshot.fetched_at > settings.max_fetch_age
-        or now - snapshot.provider_as_of > settings.max_provider_age
-    )
+    return settings.spread if freshness is Freshness.FRESH else settings.stale_spread
+
+
+def _freshness(snapshot: RateSnapshot, now: datetime) -> Freshness:
+    settings = get_settings()
+    rate_age = now - snapshot.provider_as_of
+    if rate_age > settings.rate_cutoff:
+        return Freshness.EXPIRED
+    if (
+        rate_age > settings.max_provider_age
+        or now - snapshot.fetched_at > settings.max_fetch_age
+    ):
+        return Freshness.STALE
+    return Freshness.FRESH

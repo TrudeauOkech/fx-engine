@@ -2,7 +2,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.config import get_settings
 from app.pricing import all_pair_rates
 from app.provider import RateProvider, get_provider
 from app.routes.deps import SessionDep
@@ -14,12 +13,12 @@ router = APIRouter(prefix="/rates")
 
 @router.get("")
 def get_rates(session: SessionDep) -> RatesOut:
-    snapshot, stale = rates.get_latest_snapshot(session)
-    spread = get_settings().spread
+    snapshot, freshness = rates.get_latest_snapshot(session)
+    spread = rates.spread_for(freshness)
     return RatesOut(
         provider_as_of=snapshot.provider_as_of,
         fetched_at=snapshot.fetched_at,
-        stale=stale,
+        freshness=freshness,
         spread=spread,
         pairs=[
             PairRateOut.model_validate(pair)

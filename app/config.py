@@ -24,10 +24,10 @@ def _age(name: str, default: int) -> timedelta:
     return timedelta(seconds=_seconds(name, default))
 
 
-def _spread() -> Decimal:
-    spread = Decimal(os.environ.get("FX_SPREAD", "0.01"))
+def _spread(name: str, default: str) -> Decimal:
+    spread = Decimal(os.environ.get(name, default))
     if not spread.is_finite() or not MIN_SPREAD <= spread < 1:
-        raise ValueError(f"FX_SPREAD must be at least {MIN_SPREAD} and below 1")
+        raise ValueError(f"{name} must be at least {MIN_SPREAD} and below 1")
     return spread
 
 
@@ -35,7 +35,10 @@ def _spread() -> Decimal:
 class Settings:
     """Defaults come from SPEC.md; each can be overridden by environment variable."""
 
-    spread: Decimal = field(default_factory=_spread)
+    spread: Decimal = field(default_factory=lambda: _spread("FX_SPREAD", "0.01"))
+    stale_spread: Decimal = field(
+        default_factory=lambda: _spread("FX_STALE_SPREAD", "0.03")
+    )
     rates_url: str = field(
         default_factory=lambda: os.environ.get(
             "FX_RATES_URL", "https://open.er-api.com/v6/latest/USD"
@@ -51,8 +54,15 @@ class Settings:
         default_factory=lambda: _age("FX_MAX_FETCH_AGE_SECONDS", 2 * 3600)
     )
     max_provider_age: timedelta = field(
-        default_factory=lambda: _age("FX_MAX_PROVIDER_AGE_SECONDS", 48 * 3600)
+        default_factory=lambda: _age("FX_MAX_PROVIDER_AGE_SECONDS", 26 * 3600)
     )
+    rate_cutoff: timedelta = field(
+        default_factory=lambda: _age("FX_RATE_CUTOFF_SECONDS", 36 * 3600)
+    )
+
+    def __post_init__(self) -> None:
+        if self.stale_spread < self.spread:
+            raise ValueError("FX_STALE_SPREAD must not be below FX_SPREAD")
 
 
 @lru_cache

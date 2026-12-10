@@ -11,13 +11,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import scheduler
+from app.config import Settings
 from app.currency import Currency
 from app.db import get_engine
 from app.errors import AppError
 from app.main import app
 from app.models import RateSnapshot
 from app.provider import ProviderError, ProviderRates, get_provider
-from app.services.rates import RefreshOutcome, get_fresh_snapshot, refresh_rates
+from app.services.rates import RefreshOutcome, get_quote_terms, refresh_rates
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 
@@ -67,20 +68,19 @@ def test_new_update_becomes_the_latest(session):
     assert refresh(session, rates(NOW, ngn="1500")) == RefreshOutcome.STORED
 
     assert [s.ngn for s in snapshots(session)] == [Decimal("1400"), Decimal("1500")]
-    assert get_fresh_snapshot(session).ngn == Decimal("1500")
+    assert get_quote_terms(session)[0].ngn == Decimal("1500")
 
 
 def test_same_timestamp_renews_fetch_time_without_changing_rates(session):
     refresh(session, rates())
     set_age(session, "fetched_at", timedelta(hours=3))
-    with pytest.raises(AppError):
-        get_fresh_snapshot(session)
+    assert get_quote_terms(session)[1] == Decimal("0.03")
 
     assert refresh(session, rates(ngn="9999")) == RefreshOutcome.RENEWED
 
     (only,) = snapshots(session)
     assert only.ngn == Decimal("1400")
-    assert get_fresh_snapshot(session).id == only.id
+    assert get_quote_terms(session) == (only, Decimal("0.01"))
 
 
 @pytest.mark.parametrize(
@@ -98,7 +98,7 @@ def test_failed_or_older_update_keeps_the_last_snapshot(session, caplog, failure
     assert "keeping last snapshot" in caplog.text
     (after,) = snapshots(session)
     assert (after.ngn, after.fetched_at) == (Decimal("1400"), fetched_at)
-    assert get_fresh_snapshot(session).ngn == Decimal("1400")
+    assert get_quote_terms(session)[0].ngn == Decimal("1400")
 
 
 def test_no_transaction_is_open_during_the_fetch(session):
@@ -133,24 +133,34 @@ def test_parallel_refreshes_store_one_snapshot(session):
 
 def test_no_snapshot_is_unavailable(session):
     with pytest.raises(AppError) as caught:
-        get_fresh_snapshot(session)
+        get_quote_terms(session)
     assert (caught.value.status, caught.value.code) == (503, "rates_unavailable")
 
 
 @pytest.mark.parametrize(
     ("column", "limit"),
-    [("fetched_at", timedelta(hours=2)), ("provider_as_of", timedelta(hours=48))],
+    [("fetched_at", timedelta(hours=2)), ("provider_as_of", timedelta(hours=26))],
 )
-def test_freshness_limits(session, column, limit):
+def test_old_rates_cost_more(session, column, limit):
     refresh(session, rates())
 
     set_age(session, column, limit - timedelta(minutes=1))
-    get_fresh_snapshot(session)
+    assert get_quote_terms(session)[1] == Decimal("0.01")
 
     set_age(session, column, limit + timedelta(seconds=1))
+    assert get_quote_terms(session)[1] == Decimal("0.03")
+
+
+def test_rates_past_the_cutoff_are_refused(session):
+    refresh(session, rates())
+
+    set_age(session, "provider_as_of", timedelta(hours=35, minutes=59))
+    assert get_quote_terms(session)[1] == Decimal("0.03")
+
+    set_age(session, "provider_as_of", timedelta(hours=36, seconds=1))
     with pytest.raises(AppError) as caught:
-        get_fresh_snapshot(session)
-    assert (caught.value.status, caught.value.code) == (503, "rates_stale")
+        get_quote_terms(session)
+    assert (caught.value.status, caught.value.code) == (503, "rates_expired")
 
 
 @pytest.mark.parametrize("column", ["eur", "kes", "ngn"])
@@ -176,7 +186,7 @@ def test_rates_api(client, provider):
     assert client.post("/rates/refresh").json() == {"outcome": "renewed"}
 
     data = client.get("/rates").json()
-    assert data["stale"] is False
+    assert (data["freshness"], data["spread"]) == ("fresh", "0.01")
     pairs = {p["base"] + p["quote"]: p for p in data["pairs"]}
     assert set(pairs) == {"USDEUR", "USDKES", "USDNGN", "EURKES", "EURNGN"}
     usd_kes = pairs["USDKES"]
@@ -214,14 +224,25 @@ def test_refresh_outcomes_are_counted(client, provider):
     assert 'fx_rate_refreshes_total{outcome="failed"}' in client.get("/metrics").text
 
 
-def test_stale_rates_are_still_visible_but_flagged(client, provider, session):
+@pytest.mark.parametrize(
+    ("age", "freshness"),
+    [(timedelta(hours=30), "stale"), (timedelta(hours=40), "expired")],
+)
+def test_old_rates_are_visible_and_flagged(client, provider, session, age, freshness):
     client.post("/rates/refresh")
-    set_age(session, "fetched_at", timedelta(hours=3))
+    set_age(session, "provider_as_of", age)
 
     response = client.get("/rates")
 
     assert response.status_code == 200
-    assert response.json()["stale"] is True
+    data = response.json()
+    assert (data["freshness"], data["spread"]) == (freshness, "0.03")
+    assert Decimal(data["pairs"][1]["bid"]) == Decimal("126.10")  # 130 * 0.97
+
+
+def test_stale_spread_cannot_be_cheaper_than_normal():
+    with pytest.raises(ValueError):
+        Settings(spread=Decimal("0.02"), stale_spread=Decimal("0.01"))
 
 
 def test_scheduler_runs_at_startup_and_survives_failures(database, monkeypatch):
