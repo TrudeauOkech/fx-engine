@@ -29,7 +29,7 @@
 | Charge the spread twice on KES/NGN (also in my plan) | **Changed** | Unfair to the customer. |
 | Check expiry before waiting for balance locks | **Changed** | A quote could run after its 60 seconds. A new test proved this. |
 | Do not record test credits | **Changed** | We must be able to rebuild balances from history. |
-| Rate the review's floating-point bug as major | **Changed** to blocker | Money must not be calculated with floats. |
+| Rate the review's floating-point bug as major | Accepted, after first choosing blocker | The error is rare: one cent in about 1 of 100,000 quotes. |
 | Check the idempotency key before the quote status | Accepted | With my plan's order, a retry after success would fail. |
 
 ## One thing the AI got wrong

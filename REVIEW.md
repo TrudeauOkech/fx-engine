@@ -1,6 +1,6 @@
 # Code review: `planted_bugs/`
 
-**Recommendation: request changes.** Five bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
+**Recommendation: request changes.** Four bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
 
 **Also blocking, as missing work rather than a bug:** there are no customers or balances. Executing a quote records a transaction but moves no money, and anyone with a quote ID can execute it. This breaks the spec's core rule, "Debit and credit equal the quoted amounts, and both commit or neither does." `/healthz` and `/metrics` are missing too. Below, "loses money" means once these transactions drive real balances.
 
@@ -14,10 +14,10 @@
 | 2 | Blocker | Parallel requests execute one quote several times |
 | 3 | Blocker | The spread is paid to the customer, so round trips profit |
 | 4 | Blocker | Execution ignores the quoted price |
-| 5 | Blocker | Quotes are calculated in floating point |
-| 6 | Major | Reusing an idempotency key reports success for a quote that never ran |
-| 7 | Major | Stale rates are quoted, and refresh hides it |
-| 8 | Major | Parallel retries with one key get errors |
+| 5 | Major | Reusing an idempotency key reports success for a quote that never ran |
+| 6 | Major | Stale rates are quoted, and refresh hides it |
+| 7 | Major | Parallel retries with one key get errors |
+| 8 | Major | Quotes are calculated in floating point |
 | 9–12 | Minor | Amount validation, tests delete the database, lost request IDs, debug mode |
 
 ## Blockers
@@ -71,24 +71,13 @@ Execution recalculates the amount from current rates instead of using the stored
 
 **Impact:** a customer quoted 13,014.75 KES received 12,060.00 after a rate change. The customer agreed to one price and got another. It's invisible today only because the stub rates never change, so it would appear the day a real feed is connected.
 
-**Fix:** use the stored `rate` and `final_amount`. **Fix 5 first or together:** this makes the floating-point quote the amount actually paid.
+**Fix:** use the stored `rate` and `final_amount`. **Fix 8 first or together:** this makes the floating-point quote the amount actually paid.
 
 **Breaks `SPEC.md`:** "execution never reprices it".
 
-### 5. Quotes are calculated in floating point
-`fx.py:60`
-
-The module says it uses only `Decimal`, but this line converts both values to `float`.
-
-**Impact:** the engine computes one price two ways. 38,975 USD→EUR is quoted 36,036.28 but executes at 36,036.29. It's rare today: about 1 quote in 100,000 for USD→EUR, and none in four other pairs tested. It still blocks, because fixing 4 turns this number into the amount paid, and a ledger that's off by unexplained cents can't be reconciled.
-
-**Fix:** `(amount * rate).quantize(QUANTUM, rounding=ROUND_HALF_UP)`
-
-**Breaks `SPEC.md`:** "Python `Decimal` and Postgres `NUMERIC` only".
-
 ## Majors
 
-### 6. Reusing an idempotency key reports success for a quote that never ran
+### 5. Reusing an idempotency key reports success for a quote that never ran
 `fx.py:102-110`
 
 The lookup uses the key alone, without checking which quote it belongs to.
@@ -99,7 +88,7 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Breaks `SPEC.md`:** Execution step 2, "Different quote: 409".
 
-### 7. Stale rates are quoted, and refresh hides it
+### 6. Stale rates are quoted, and refresh hides it
 `rates.py:36-40`, `fx.py:51`
 
 `refresh()` re-applies hard-coded rates, stamps them as new and returns `ok`. The stub is labelled, but nothing checks rate age either, so a real feed could fail unnoticed.
@@ -110,7 +99,7 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Breaks `SPEC.md`:** stale rates (over 26 h) must be quoted at a 3% spread, and expired rates (over 36 h) refused.
 
-### 8. Parallel retries with one key get errors
+### 7. Parallel retries with one key get errors
 `fx.py:102-110, 172-177`
 
 The key is checked in one transaction and saved in another. Parallel retries all miss the check, then collide when saving.
@@ -120,6 +109,17 @@ The key is checked in one transaction and saved in another. Parallel retries all
 **Fix:** with fix 2 in place, look the key up again after losing the update, and return the saved response.
 
 **Breaks `SPEC.md`:** Execution step 2, "Same quote: return the original result".
+
+### 8. Quotes are calculated in floating point
+`fx.py:60`
+
+The module says it uses only `Decimal`, but this line converts both values to `float`.
+
+**Impact:** the engine computes one price two ways. 38,975 USD→EUR is quoted 36,036.28 but executes at 36,036.29. It's rare: about 1 quote in 100,000 for USD→EUR, and none in four other pairs tested, so it isn't a blocker. It's still major, because fixing 4 turns this number into the amount paid, and a ledger that's off by unexplained cents can't be reconciled.
+
+**Fix:** `(amount * rate).quantize(QUANTUM, rounding=ROUND_HALF_UP)`
+
+**Breaks `SPEC.md`:** "Python `Decimal` and Postgres `NUMERIC` only".
 
 ## Minors
 
