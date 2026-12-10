@@ -1,10 +1,10 @@
 # Code review: `planted_bugs/`
 
-**Recommendation: request changes.** Four bugs each lose money or break a price we promised, and three of them need no unusual conditions. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
+**Recommendation: request changes.** Four bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
 
 The PR is also incomplete: it has no customers or balances, so executing a quote records a transaction but moves no money. `/healthz` and `/metrics` are missing too. Below, "loses money" means once these transactions drive real balances.
 
-**How I reviewed it:** I used Claude Code to read the code and write reproductions, run against an unmodified copy over real HTTP where timing matters. Every finding was reproduced except where marked.
+**How I reviewed it:** I used Claude Code to read the code and write reproductions, run against an unmodified copy over real HTTP where timing matters. Every numbered finding was reproduced. Of the fixes, I tested 1, 2 and 3.
 
 `uv run --with flask==3.0.0 pytest review -s`
 
