@@ -4,14 +4,14 @@ import json
 import socket
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from app.currency import Currency
-from app.provider import OpenErApi, ProviderError
+from app.provider import ProviderError, float_rates, open_er_api
 
 AS_OF = 1_700_000_000
 GOOD = {
@@ -65,8 +65,8 @@ def body(content, status=200):
     return reply
 
 
-def fetch(url, timeout=2.0):
-    return OpenErApi(url, timeout).fetch()
+def fetch(url, timeout=2.0, provider=open_er_api):
+    return provider(url, timedelta(seconds=timeout)).fetch()
 
 
 def with_rate(currency, value):
@@ -82,6 +82,55 @@ def test_good_response_is_parsed(serve):
         Currency.KES: Decimal("130"),
         Currency.NGN: Decimal("1400.5"),
     }
+
+
+DATE = "Tue, 14 Nov 2023 22:13:20 GMT"  # the same moment as AS_OF
+FLOAT_RATES = {
+    "eur": {"rate": 0.92, "date": DATE},
+    "kes": {"rate": "130.5", "date": DATE},
+    "ngn": {"rate": 1400, "date": "Wed, 15 Nov 2023 00:00:00 GMT"},
+}
+
+
+def test_backup_response_is_parsed(serve):
+    result = fetch(serve(body(FLOAT_RATES)), provider=float_rates)
+
+    assert result.source == "floatrates.com"
+    assert result.as_of == datetime.fromtimestamp(AS_OF, UTC)  # the oldest of the three
+    assert result.usd_rates == {
+        Currency.EUR: Decimal("0.92"),
+        Currency.KES: Decimal("130.5"),
+        Currency.NGN: Decimal("1400"),
+    }
+
+
+@pytest.mark.parametrize(
+    "ngn",
+    [
+        None,
+        "1400",
+        {"rate": 1400},
+        {"date": DATE},
+        {"rate": "abc", "date": DATE},
+        {"rate": "NaN", "date": DATE},
+        {"rate": "Infinity", "date": DATE},
+        {"rate": "-1", "date": DATE},
+        {"rate": 0, "date": DATE},
+        {"rate": 1400, "date": "yesterday"},
+        {"rate": 1400, "date": 5},
+    ],
+)
+def test_invalid_backup_response_is_rejected(serve, ngn):
+    url = serve(body(FLOAT_RATES | {"ngn": ngn}))
+    with pytest.raises(ProviderError):
+        fetch(url, provider=float_rates)
+
+
+def test_backup_update_time_in_the_future_is_rejected(serve):
+    future = {"rate": 1, "date": "Wed, 01 Jan 2098 00:00:00 GMT"}
+    url = serve(body(dict.fromkeys(("eur", "kes", "ngn"), future)))
+    with pytest.raises(ProviderError, match="future"):
+        fetch(url, provider=float_rates)
 
 
 def test_rates_never_pass_through_float(serve):

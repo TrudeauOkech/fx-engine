@@ -17,8 +17,9 @@ configure_logging()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
     task = asyncio.create_task(
-        refresh_forever(get_settings().refresh_interval.total_seconds())
+        refresh_forever(settings.refresh_interval, settings.first_retry)
     )
     yield
     task.cancel()

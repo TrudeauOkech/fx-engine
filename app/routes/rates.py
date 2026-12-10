@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from app.pricing import all_pair_rates
-from app.provider import RateProvider, get_provider
+from app.provider import RateProvider, get_providers
 from app.routes.deps import SessionDep
 from app.schemas import PairRateOut, RatesOut, RefreshOut
 from app.services import rates
@@ -29,6 +29,7 @@ def get_rates(session: SessionDep) -> RatesOut:
 
 @router.post("/refresh")
 def refresh_rates(
-    session: SessionDep, provider: Annotated[RateProvider, Depends(get_provider)]
+    session: SessionDep,
+    providers: Annotated[list[RateProvider], Depends(get_providers)],
 ) -> RefreshOut:
-    return RefreshOut(outcome=rates.refresh_rates(session, provider))
+    return RefreshOut(outcome=rates.refresh_rates(session, providers))

@@ -177,9 +177,12 @@ def test_each_scheduled_refresh_has_its_own_id(database, logs, monkeypatch):
             twice.set()
         raise RuntimeError("bug")
 
-    monkeypatch.setattr(scheduler, "get_provider", broken_provider)
+    monkeypatch.setattr(scheduler, "get_providers", broken_provider)
     monkeypatch.setattr(
-        "app.main.refresh_forever", lambda _: scheduler.refresh_forever(0.01)
+        "app.main.refresh_forever",
+        lambda *_: scheduler.refresh_forever(
+            timedelta(milliseconds=10), timedelta(milliseconds=10)
+        ),
     )
     with TestClient(app):
         assert twice.wait(timeout=10)

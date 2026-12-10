@@ -1,5 +1,6 @@
 import logging
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import NamedTuple
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.currency import Currency
 from app.errors import AppError
-from app.metrics import RATE_REFRESHES
+from app.metrics import RATE_REFRESHES, RATE_SOURCE_ERRORS, RATES_AS_OF
 from app.models import RateSnapshot
 from app.outcomes import record_outcome
 from app.provider import ProviderError, ProviderRates, RateProvider
@@ -36,32 +37,98 @@ class RefreshOutcome(StrEnum):
     RENEWED = "renewed"
 
 
-def refresh_rates(session: Session, provider: RateProvider) -> RefreshOutcome:
-    """Store the provider's latest rates, or keep the last snapshot if that fails."""
+def refresh_rates(
+    session: Session, providers: Sequence[RateProvider]
+) -> RefreshOutcome:
+    """Store plausible new rates, or keep the last snapshot if there are none."""
     with record_outcome(logger, "rate refresh", RATE_REFRESHES) as result:
+        # Fetch before touching the session, so no transaction spans the HTTP calls.
+        fetched, errors = _fetch_all(providers)
+        if errors:
+            result["source_errors"] = errors
         try:
-            # Fetch before touching the session, so no transaction spans the HTTP call.
-            fetched = provider.fetch()
-            outcome = _store(session, fetched)
+            rates = _choose(session, fetched)
         except ProviderError as exc:
             result["reason"] = str(exc)
             raise AppError(
                 503, "rate_refresh_failed", "Exchange rates could not be refreshed."
             ) from exc
-        result["outcome"] = outcome
+        outcome = _store(session, rates)
+        RATES_AS_OF.set(rates.as_of.timestamp())
+        result |= {"outcome": outcome, "source": rates.source}
         return outcome
 
 
-def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
-    latest = session.scalar(select(func.max(RateSnapshot.provider_as_of)))
-    if latest is not None and fetched.as_of < latest:
-        raise ProviderError(f"rates from {fetched.as_of} are older than {latest}")
+def _fetch_all(
+    providers: Sequence[RateProvider],
+) -> tuple[list[ProviderRates], dict[str, str]]:
+    fetched = []
+    errors = {}
+    for provider in providers:
+        try:
+            fetched.append(provider.fetch())
+        except ProviderError as exc:
+            RATE_SOURCE_ERRORS.labels(provider.source).inc()
+            errors[provider.source] = str(exc)
+    return fetched, errors
 
+
+def _choose(session: Session, fetched: list[ProviderRates]) -> ProviderRates:
+    """Pick the first source that is up to date, and check that it is plausible.
+
+    The order matters more than which is newest. If a source that updates more often
+    were preferred, losing it would leave only rates older than those stored.
+    """
+    if not fetched:
+        raise ProviderError("no source returned rates")
+    latest = _latest_snapshot(session)
+    usable = [
+        rates
+        for rates in fetched
+        if latest is None or rates.as_of >= latest.provider_as_of
+    ]
+    if not usable:
+        raise ProviderError("every source is older than the stored rates")
+
+    settings = get_settings()
+    oldest = datetime.now(UTC) - settings.max_provider_age
+    chosen = next(
+        (rates for rates in usable if rates.as_of >= oldest),
+        max(usable, key=lambda rates: rates.as_of),
+    )
+    if latest is not None and chosen.as_of == latest.provider_as_of:
+        return chosen  # already stored, so nothing new to check
+
+    others = [rates for rates in fetched if rates is not chosen]
+    # A real market move shows up in both sources. A faulty feed shows up in one.
+    if any(
+        _gap(chosen.usd_rates, other.usd_rates) <= settings.max_source_gap
+        for other in others
+    ):
+        return chosen
+    if latest is None and not others:
+        return chosen
+    if (
+        latest is not None
+        and _gap(chosen.usd_rates, latest.usd_rates) <= settings.max_rate_jump
+    ):
+        return chosen
+    raise ProviderError(f"rates from {chosen.source} are implausible and unconfirmed")
+
+
+def _gap(new: Mapping[Currency, Decimal], old: Mapping[Currency, Decimal]) -> Decimal:
+    """The largest relative difference in any currency."""
+    return max(abs(new[currency] / old[currency] - 1) for currency in new)
+
+
+def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
+    latest = _latest_snapshot(session)
     # Two refreshes may store the same update at once; the conflict clause makes the
     # second one a renewal. Rates are deliberately left out of it: they never change.
     session.execute(
         insert(RateSnapshot)
         .values(
+            source=fetched.source,
             provider_as_of=fetched.as_of,
             eur=fetched.usd_rates[Currency.EUR],
             kes=fetched.usd_rates[Currency.KES],
@@ -73,7 +140,15 @@ def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
         )
     )
     session.commit()
-    return RefreshOutcome.RENEWED if fetched.as_of == latest else RefreshOutcome.STORED
+    if latest is not None and fetched.as_of == latest.provider_as_of:
+        return RefreshOutcome.RENEWED
+    return RefreshOutcome.STORED
+
+
+def _latest_snapshot(session: Session) -> RateSnapshot | None:
+    return session.scalars(
+        select(RateSnapshot).order_by(RateSnapshot.provider_as_of.desc()).limit(1)
+    ).one_or_none()
 
 
 def get_latest_snapshot(session: Session) -> tuple[RateSnapshot, Freshness, datetime]:

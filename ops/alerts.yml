@@ -1,0 +1,30 @@
+# Prometheus alert rules. Each alert fires before the engine's own limit is reached.
+groups:
+  - name: fx-engine
+    rules:
+      - alert: RatesOld
+        expr: time() - fx_rates_as_of_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: Rates are over 26 hours old. Customers pay the higher spread.
+
+      - alert: RatesNearlyExpired
+        expr: time() - fx_rates_as_of_timestamp_seconds > 32 * 3600
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: Rates are over 32 hours old. Quotes stop at 36 hours.
+
+      - alert: RateSourceFailing
+        expr: increase(fx_rate_source_errors_total[3h]) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: The rate source {{ $labels.source }} keeps failing.
+
+      - alert: FxEngineDown
+        expr: up{job="fx-engine"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: Prometheus cannot reach the FX engine.

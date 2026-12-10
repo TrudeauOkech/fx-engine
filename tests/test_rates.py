@@ -1,3 +1,4 @@
+import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -18,15 +19,16 @@ from app.db import get_engine
 from app.errors import AppError
 from app.main import app
 from app.models import RateSnapshot
-from app.provider import ProviderError, ProviderRates, get_provider
+from app.provider import ProviderError, ProviderRates, get_providers
 from app.services.rates import RefreshOutcome, get_quote_terms, refresh_rates
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 
 
 class FakeProvider:
-    def __init__(self, result):
+    def __init__(self, result, source="main"):
         self.result = result
+        self.source = source
 
     def fetch(self):
         if isinstance(self.result, Exception):
@@ -36,6 +38,7 @@ class FakeProvider:
 
 def rates(as_of=NOW, ngn="1400"):
     return ProviderRates(
+        "main",
         as_of,
         {
             Currency.EUR: Decimal("0.8"),
@@ -45,8 +48,10 @@ def rates(as_of=NOW, ngn="1400"):
     )
 
 
-def refresh(session, result):
-    return refresh_rates(session, FakeProvider(result))
+def refresh(session, *results):
+    return refresh_rates(
+        session, [FakeProvider(r, f"source-{i}") for i, r in enumerate(results)]
+    )
 
 
 def snapshots(session):
@@ -105,6 +110,111 @@ def test_failed_or_older_update_keeps_the_last_snapshot(session, caplog, failure
     assert get_quote_terms(session).snapshot.ngn == Decimal("1400")
 
 
+# --- Several sources ---------------------------------------------------------
+
+
+def test_backup_is_used_when_the_main_source_is_down(session, caplog):
+    caplog.set_level("INFO")
+    refresh(session, ProviderError("down"), rates(ngn="1410"))
+
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1410")
+    assert caplog.records[-1].fields["source_errors"] == {"source-0": "down"}
+    errors = REGISTRY.get_sample_value(
+        "fx_rate_source_errors_total", {"source": "source-0"}
+    )
+    assert errors >= 1
+
+
+def test_main_source_is_used_even_if_the_backup_is_newer(session):
+    refresh(session, rates(NOW - timedelta(hours=9)), rates(NOW, ngn="1410"))
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1400")
+
+
+def test_backup_is_used_when_the_main_source_stops_updating(session):
+    frozen = rates(NOW - timedelta(hours=27))
+    refresh(session, frozen)
+    refresh(session, frozen, rates(NOW, ngn="1410"))
+
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1410")
+
+
+def test_source_older_than_the_stored_rates_is_skipped(session):
+    refresh(session, rates(NOW - timedelta(hours=2)))
+    # The same rates, so that the limit on jumps cannot be what refuses them.
+    older = rates(NOW - timedelta(hours=9))
+    with pytest.raises(AppError):
+        refresh(session, older)
+    refresh(session, older, rates(NOW, ngn="1410"))
+
+    stored = [s.ngn for s in snapshots(session)]
+    assert stored == [Decimal("1400"), Decimal("1410")]
+
+
+def test_losing_the_backup_does_not_stop_the_main_source(session):
+    main = rates(NOW - timedelta(hours=9))
+    refresh(session, main, rates(NOW))
+    set_age(session, "fetched_at", timedelta(hours=3))
+
+    assert refresh(session, main, ProviderError("down")) == RefreshOutcome.RENEWED
+    assert get_quote_terms(session).spread == Decimal("0.01")
+
+
+JUMP = rates(NOW, ngn="2100")  # 50% above what is stored
+
+
+@pytest.fixture
+def stored(session):
+    refresh(session, rates(NOW - timedelta(hours=9)))
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        [],
+        [ProviderError("down")],
+        [rates(NOW - timedelta(hours=1), ngn="1400")],  # still shows the old rate
+        [rates(NOW - timedelta(hours=1), ngn="1990")],  # 5.5% lower: too far
+    ],
+)
+def test_unconfirmed_jump_is_refused(session, stored, other):
+    with pytest.raises(AppError) as caught:
+        refresh(session, JUMP, *other)
+
+    assert caught.value.code == "rate_refresh_failed"
+    assert get_quote_terms(session).snapshot.ngn == Decimal("1400")
+
+
+def test_jump_confirmed_by_another_source_is_accepted(session, stored):
+    refresh(session, JUMP, rates(NOW - timedelta(hours=1), ngn="2000"))
+    assert get_quote_terms(session).snapshot.ngn == Decimal("2100")
+
+
+@pytest.mark.parametrize(
+    ("ngn", "accepted"),
+    [("1540", True), ("1541", False), ("1260", True), ("1259", False)],
+)
+def test_moves_up_to_ten_percent_need_no_confirmation(session, stored, ngn, accepted):
+    try:
+        refresh(session, rates(NOW, ngn=ngn))
+    except AppError:
+        assert not accepted
+    assert (get_quote_terms(session).snapshot.ngn == Decimal(ngn)) is accepted
+
+
+def test_first_rates_are_refused_if_the_sources_disagree(session):
+    with pytest.raises(AppError):
+        refresh(session, rates(), rates(NOW - timedelta(hours=1), ngn="14"))
+    assert snapshots(session) == []
+
+
+def test_snapshot_records_its_source_and_age(session):
+    refresh_rates(session, [FakeProvider(rates())])
+
+    assert get_quote_terms(session).snapshot.source == "main"
+    as_of = REGISTRY.get_sample_value("fx_rates_as_of_timestamp_seconds")
+    assert as_of == NOW.timestamp()
+
+
 def test_no_transaction_is_open_during_the_fetch(session):
     class Spy(FakeProvider):
         def fetch(self):
@@ -112,7 +222,7 @@ def test_no_transaction_is_open_during_the_fetch(session):
             return super().fetch()
 
     spy = Spy(rates())
-    refresh_rates(session, spy)
+    refresh_rates(session, [spy])
     assert spy.in_transaction is False
 
 
@@ -127,7 +237,7 @@ def test_parallel_refreshes_store_one_snapshot(session):
 
     def run(_):
         with Session(get_engine()) as own:
-            refresh_rates(own, Together(rates()))
+            refresh_rates(own, [Together(rates())])
 
     with ThreadPoolExecutor(workers) as pool:
         list(pool.map(run, range(workers)))
@@ -178,7 +288,7 @@ def test_database_rejects_non_positive_rates(session, column):
 @pytest.fixture
 def provider():
     fake = FakeProvider(rates())
-    app.dependency_overrides[get_provider] = lambda: fake
+    app.dependency_overrides[get_providers] = lambda: [fake]
     yield fake
     app.dependency_overrides.clear()
 
@@ -259,19 +369,42 @@ def test_scheduler_runs_at_startup_and_survives_failures(database, monkeypatch):
     calls = []
     third_call = threading.Event()
 
-    def next_provider():
+    def next_providers():
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("unexpected bug")
         if len(calls) == 2:
-            return FakeProvider(ProviderError("down"))
+            return [FakeProvider(ProviderError("down"))]
         third_call.set()
-        return FakeProvider(rates())
+        return [FakeProvider(rates())]
 
-    monkeypatch.setattr(scheduler, "get_provider", next_provider)
+    monkeypatch.setattr(scheduler, "get_providers", next_providers)
     monkeypatch.setattr(
-        "app.main.refresh_forever", lambda _: scheduler.refresh_forever(0.01)
+        "app.main.refresh_forever",
+        # Hourly, so only the quick retries can reach the third call in time.
+        lambda *_: scheduler.refresh_forever(
+            timedelta(hours=1), timedelta(milliseconds=10)
+        ),
     )
 
     with TestClient(app):
         assert third_call.wait(timeout=10)
+
+
+def test_failed_refreshes_wait_longer_each_time_up_to_the_interval(monkeypatch):
+    results = iter([False, False, False, False, True, False])
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+        if len(waits) == 6:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(scheduler, "_refresh_once", lambda: next(results))
+    monkeypatch.setattr(scheduler.asyncio, "sleep", record)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            scheduler.refresh_forever(timedelta(seconds=300), timedelta(seconds=60))
+        )
+
+    assert waits == [60, 120, 240, 300, 300, 60]

@@ -1,0 +1,42 @@
+# docker run --rm -v "$PWD/ops:/ops" --entrypoint promtool prom/prometheus test rules /ops/alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # The rates were last updated at time 0.
+      - series: fx_rates_as_of_timestamp_seconds
+        values: 0x2400
+      - series: fx_rate_source_errors_total{source="floatrates.com"}
+        values: 0+1x10 10x60
+      - series: up{job="fx-engine"}
+        values: 1x100 0x10
+    alert_rule_test:
+      - {eval_time: 26h, alertname: RatesOld, exp_alerts: []}
+      - eval_time: 27h
+        alertname: RatesOld
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Rates are over 26 hours old. Customers pay the higher spread.
+      - {eval_time: 32h, alertname: RatesNearlyExpired, exp_alerts: []}
+      - eval_time: 33h
+        alertname: RatesNearlyExpired
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Rates are over 32 hours old. Quotes stop at 36 hours.
+      - {eval_time: 1m, alertname: RateSourceFailing, exp_alerts: []}
+      - eval_time: 10m
+        alertname: RateSourceFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, source: floatrates.com}
+            exp_annotations:
+              summary: The rate source floatrates.com keeps failing.
+      - {eval_time: 90m, alertname: FxEngineDown, exp_alerts: []}
+      - eval_time: 105m
+        alertname: FxEngineDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: fx-engine}
+            exp_annotations:
+              summary: Prometheus cannot reach the FX engine.
