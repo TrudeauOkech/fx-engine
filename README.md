@@ -39,14 +39,14 @@ curl -s $B/customers/$C/balances
 uv run pytest
 ```
 
-187 tests, about 10 seconds, run against a separate `fx_test` database that is recreated each time.
+188 tests, about 10 seconds, run against a separate `fx_test` database that is recreated each time.
 
 | Requirement | Evidence |
 |---|---|
 | Decimal precision | [test_pricing.py](tests/test_pricing.py): Hypothesis compares all 12 currency directions with exact fractions, and checks that rounding never beats the mid rate and no round trip profits |
 | Concurrency | [test_execution.py](tests/test_execution.py), `-k parallel`: 12 connections on one quote, one key across quotes, and overdrawing one balance |
 | Idempotency | `test_execution.py`, `-k "retry or key"` |
-| Atomicity | `test_execution.py`, `-k "killed or between"`: includes a real process killed with `SIGKILL` after the debit and before the credit |
+| Atomicity | `test_execution.py`, `-k "killed or between or second_leg or insufficient"`: a real process killed with `SIGKILL` after the debit and before the credit, and a second leg that would go negative |
 | Rate-source failure | [test_provider.py](tests/test_provider.py) and [test_rates.py](tests/test_rates.py): down, slow, malformed, older and stale, using a real HTTP server |
 | Observability | [test_observability.py](tests/test_observability.py) |
 

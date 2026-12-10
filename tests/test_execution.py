@@ -23,6 +23,7 @@ from app.db import get_engine, new_session
 from app.errors import AppError
 from app.models import LedgerEntry, Quote, Transaction
 from app.schemas import TransactionOut
+from app.services.balances import adjust_balance
 from app.services.customers import create_customer, credit_balance, get_balances
 from app.services.quotes import create_quote
 from app.services.transactions import execute_quote
@@ -477,6 +478,20 @@ def test_process_killed_after_commit_can_be_retried_safely(
 
     assert (retry.status_code, retry.json()["id"]) == (200, str(original))
     assert_executed_once(session, customer_id, quote_id)
+
+
+def test_second_leg_going_negative_undoes_the_first(session, customer_id, quote_id):
+    """Skips the balance check, to show the database alone prevents an overdraft."""
+    with new_session() as own_session:
+        credited = adjust_balance(own_session, customer_id, KES, Decimal("500.00"))
+        assert credited.amount == Decimal("500.00")  # the first leg worked
+
+        with pytest.raises(IntegrityError) as caught:
+            adjust_balance(own_session, customer_id, USD, Decimal("-1000.01"))
+
+    constraint = caught.value.orig.diag.constraint_name
+    assert constraint == "ck_balances_amount_non_negative"
+    assert_untouched(session, customer_id, quote_id)
 
 
 def test_error_between_debit_and_credit_changes_nothing(
