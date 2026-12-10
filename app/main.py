@@ -7,8 +7,12 @@ from fastapi import FastAPI
 from app.config import get_settings
 from app.correlation import CorrelationMiddleware
 from app.errors import register_error_handlers
+from app.logs import configure_logging
+from app.request_log import RequestLogMiddleware
 from app.routes import customers, health, metrics, quotes, rates, transactions
 from app.scheduler import refresh_forever
+
+configure_logging()
 
 
 @asynccontextmanager
@@ -21,6 +25,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="FX Engine", lifespan=lifespan)
+app.add_middleware(RequestLogMiddleware)
 app.add_middleware(CorrelationMiddleware)
 register_error_handlers(app)
 app.include_router(customers.router)

@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -12,6 +13,8 @@ from app.metrics import QUOTES
 from app.models import Customer, Quote
 from app.pricing import AmountTooSmallError, SameCurrencyError, price
 from app.services.rates import get_fresh_snapshot
+
+logger = logging.getLogger(__name__)
 
 QUOTE_TTL = timedelta(seconds=60)
 
@@ -29,10 +32,15 @@ def create_quote(
             session, customer_id, source, destination, amount, correlation_id
         )
     except AppError as exc:
-        QUOTES.labels(exc.code).inc()
+        _record(exc.code, customer_id=customer_id)
         raise
-    QUOTES.labels("created").inc()
+    _record("created", customer_id=customer_id, quote_id=quote.id)
     return quote
+
+
+def _record(outcome: str, **fields: object) -> None:
+    QUOTES.labels(outcome).inc()
+    logger.info("quote", extra={"fields": {"outcome": outcome, **fields}})
 
 
 def _price_and_store(

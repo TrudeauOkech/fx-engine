@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import uuid
 
 from sqlalchemy.orm import Session
 
+from app.correlation import current_correlation_id
 from app.db import get_engine
 from app.errors import AppError
 from app.provider import get_provider
@@ -13,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 async def refresh_forever(interval: float) -> None:
     while True:
+        current_correlation_id.set(str(uuid.uuid4()))
         try:
             await asyncio.to_thread(_refresh_once)
         except Exception:

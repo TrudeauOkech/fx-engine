@@ -33,6 +33,7 @@ def refresh_rates(session: Session, provider: RateProvider) -> RefreshOutcome:
             503, "rate_refresh_failed", "Exchange rates could not be refreshed."
         ) from exc
     RATE_REFRESHES.labels(outcome).inc()
+    logger.info("rate refresh", extra={"fields": {"outcome": outcome}})
     return outcome
 
 

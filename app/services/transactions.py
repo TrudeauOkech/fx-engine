@@ -1,3 +1,4 @@
+import logging
 import uuid
 from decimal import Decimal
 
@@ -10,27 +11,37 @@ from app.metrics import EXECUTIONS
 from app.models import Balance, Quote, Transaction
 
 
+logger = logging.getLogger(__name__)
+
+
 def execute_quote(
     session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID, idempotency_key: str
 ) -> Transaction:
+    """Follows the steps in SPEC.md, "Execution". Their order matters."""
+    fields: dict[str, object] = {"quote_id": quote_id, "customer_id": customer_id}
     try:
-        transaction, outcome = _execute(
-            session, quote_id, customer_id, idempotency_key
-        )
+        quote = _lock_quote(session, quote_id, customer_id)
+        fields["quote_correlation_id"] = quote.correlation_id
+        transaction, outcome = _execute(session, quote, idempotency_key)
+        fields["transaction_id"] = transaction.id
     except AppError as exc:
-        EXECUTIONS.labels(exc.code).inc()
+        _record(logging.INFO, exc.code, fields)
         raise
     except Exception:
-        EXECUTIONS.labels("internal_error").inc()
+        _record(logging.ERROR, "internal_error", fields)
         raise
-    EXECUTIONS.labels(outcome).inc()
+    _record(logging.INFO, outcome, fields)
     return transaction
 
 
-def _execute(
-    session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID, idempotency_key: str
-) -> tuple[Transaction, str]:
-    """Follows the steps in SPEC.md, "Execution". Their order matters."""
+def _record(level: int, outcome: str, fields: dict[str, object]) -> None:
+    EXECUTIONS.labels(outcome).inc()
+    logger.log(level, "execution", extra={"fields": {"outcome": outcome, **fields}})
+
+
+def _lock_quote(
+    session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID
+) -> Quote:
     # 1. Lock the quote. Other requests for it wait here until this one finishes.
     quote = session.scalars(
         select(Quote)
@@ -40,6 +51,13 @@ def _execute(
     ).one_or_none()
     if quote is None:
         raise quote_not_found()
+    return quote
+
+
+def _execute(
+    session: Session, quote: Quote, idempotency_key: str
+) -> tuple[Transaction, str]:
+    customer_id = quote.customer_id
 
     # 2. A retry gets the original result, even once the quote is used or expired.
     previous = session.scalars(
@@ -49,7 +67,7 @@ def _execute(
         )
     ).one_or_none()
     if previous is not None:
-        if previous.quote_id != quote_id:
+        if previous.quote_id != quote.id:
             raise _idempotency_conflict()
         return previous, "replayed"
 
