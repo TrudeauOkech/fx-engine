@@ -154,12 +154,12 @@ All optional environment variables:
 
 ## With another day
 
-The first list here was a ledger check, rate protection, quicker retries and a longer load test. Those are done. Next, most important first:
+Most important first:
 
-1. **Log in and limit use.** Anyone can call every endpoint now. Give each customer access only to their own money, restrict test credits and rate refreshes to staff, and limit request rates.
-2. **Track our own money.** Record the other side of each conversion, so we know how much of each currency we hold and what we earn. Stop quoting a currency when we hold too little.
-3. **Faster rates, and a spread per currency.** Use a paid live source, and charge more for NGN and KES, which move more than EUR.
-4. **Limits and reversals.** Set daily limits per customer, and let staff reverse a conversion by adding new ledger entries, never by editing old ones.
-5. **Deployment.** Run the tests on every push, build a Docker image, and combine metrics from all workers.
-6. **Tests on real hardware.** Repeat the load test on production-like machines, including cutting the network and the power.
-7. **Remove old quotes.** Delete quotes that expired unused, so the table stays small.
+1. **Security.** Add login, so customers can only use their own money and only staff can add test credits or refresh rates. Limit how many requests each user can send.
+2. **Our own balances.** Record our side of each conversion, to see what we hold and earn. Stop quoting a currency when we run low.
+3. **Better rates.** Use a paid live source, with a higher spread for currencies that move more, such as NGN.
+4. **Limits and reversals.** Set daily limits per customer. Let staff reverse a conversion with new ledger entries, so history never changes.
+5. **Deployment.** Run tests on every push, build a Docker image, and combine metrics from all workers.
+6. **Tests on real hardware.** Repeat the load test on production-like machines, and cut the network and power during it.
+7. **Cleanup.** Delete quotes that expired unused.
