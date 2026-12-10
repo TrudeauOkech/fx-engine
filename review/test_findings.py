@@ -201,7 +201,32 @@ def test_execution_ignores_the_quoted_price(load):
     assert result["final_amount"] == "12060.00"
 
 
-# --- 5. An idempotency key is not tied to its quote ------------------------------------
+# --- 5. Quotes are calculated in floating point ----------------------------------------
+
+
+def test_float_changes_the_quoted_amount(load):
+    code = load()
+    body = quote(code, "USD", "EUR", "38975")
+    exact = D("38975") * D(body["rate"])
+    print(f"\nexact {exact}, quoted {body['final_amount']}")
+
+    assert exact == D("36036.285")
+    assert body["final_amount"] == "36036.28"  # HALF_UP should give 36036.29
+    result = code.client.post(f"/quotes/{body['quote_id']}/execute").get_json()
+    assert result["final_amount"] == "36036.29"
+
+
+def test_float_error_grows_with_the_amount(load):
+    code = load()
+    body = quote(code, "USD", "NGN", "123456789012345.67")
+    exact = (D(body["amount"]) * D(body["rate"])).quantize(D("0.01"))
+    error = abs(D(body["final_amount"]) - exact)
+    print(f"\nfloat error on a huge quote: {error} NGN")
+
+    assert error > 1
+
+
+# --- 6. An idempotency key is not tied to its quote ------------------------------------
 
 
 def test_reused_key_reports_success_for_a_quote_that_never_ran(load):
@@ -225,7 +250,7 @@ def test_key_returns_a_result_for_a_quote_that_does_not_exist(load):
     assert code.client.post("/quotes/made-up/execute", headers=key).status_code == 200
 
 
-# --- 6. Parallel retries with one key get errors ----------------------------------------
+# --- 8. Parallel retries with one key get errors ----------------------------------------
 
 
 def test_parallel_retries_with_one_key_get_errors(load, serve, execute_together):
@@ -259,31 +284,6 @@ def test_refresh_claims_fresh_rates_without_fetching(load):
     assert response["status"] == "ok"
     assert not response["updated_at"].startswith("2020")
     assert code.client.get("/rates").get_json() == before
-
-
-# --- 8. Quotes are calculated in floating point ----------------------------------------
-
-
-def test_float_changes_the_quoted_amount(load):
-    code = load()
-    body = quote(code, "USD", "EUR", "38975")
-    exact = D("38975") * D(body["rate"])
-    print(f"\nexact {exact}, quoted {body['final_amount']}")
-
-    assert exact == D("36036.285")
-    assert body["final_amount"] == "36036.28"  # HALF_UP should give 36036.29
-    result = code.client.post(f"/quotes/{body['quote_id']}/execute").get_json()
-    assert result["final_amount"] == "36036.29"
-
-
-def test_float_error_grows_with_the_amount(load):
-    code = load()
-    body = quote(code, "USD", "NGN", "123456789012345.67")
-    exact = (D(body["amount"]) * D(body["rate"])).quantize(D("0.01"))
-    error = abs(D(body["final_amount"]) - exact)
-    print(f"\nfloat error on a huge quote: {error} NGN")
-
-    assert error > 1
 
 
 # --- 9. Bad amounts ----------------------------------------------------------------------

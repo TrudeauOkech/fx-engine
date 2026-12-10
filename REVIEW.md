@@ -1,6 +1,6 @@
 # Code review: `planted_bugs/`
 
-**Recommendation: request changes.** Four bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
+**Recommendation: request changes.** Five bugs each lose money or break a price we promised, and two of them (1 and 3) affect ordinary single requests. All 8 existing tests pass, because none checks an amount against an independent value or runs two requests at once.
 
 The PR is also incomplete: it has no customers or balances, so executing a quote records a transaction but moves no money. `/healthz` and `/metrics` are missing too. Below, "loses money" means once these transactions drive real balances.
 
@@ -14,10 +14,10 @@ The PR is also incomplete: it has no customers or balances, so executing a quote
 | 2 | Blocker | Parallel requests execute one quote several times |
 | 3 | Blocker | The spread is paid to the customer, so round trips profit |
 | 4 | Blocker | Execution ignores the quoted price |
-| 5 | Major | Reusing an idempotency key reports success for a quote that never ran |
-| 6 | Major | Stale rates are quoted, and refresh hides it |
-| 7 | Major | Parallel retries with one key get errors |
-| 8 | Major | Quotes are calculated in floating point |
+| 5 | Blocker | Quotes are calculated in floating point |
+| 6 | Major | Reusing an idempotency key reports success for a quote that never ran |
+| 7 | Major | Stale rates are quoted, and refresh hides it |
+| 8 | Major | Parallel retries with one key get errors |
 | 9–12 | Minor | Amount validation, tests delete the database, lost request IDs, debug mode |
 
 ## Blockers
@@ -69,13 +69,24 @@ Execution recalculates the amount from current rates instead of using the stored
 
 **Impact:** a customer quoted 13,014.75 KES received 12,060.00 after a rate change. The customer agreed to one price and got another. It's invisible today only because the stub rates never change, so it would appear the day a real feed is connected.
 
-**Fix:** use the stored `rate` and `final_amount`. **Fix 8 first or together:** this makes the floating-point quote the amount actually paid.
+**Fix:** use the stored `rate` and `final_amount`. **Fix 5 first or together:** this makes the floating-point quote the amount actually paid.
 
 **Spec:** "execution never reprices it."
 
+### 5. Quotes are calculated in floating point
+`fx.py:60`
+
+The module says it uses only `Decimal`, but this line converts both values to `float`.
+
+**Impact:** the engine computes one price two ways. 38,975 USD→EUR is quoted 36,036.28 but executes at 36,036.29. It's rare today: about 1 quote in 100,000 for USD→EUR, and none in four other pairs tested. It still blocks, because fixing 4 turns this number into the amount paid, and a ledger that's off by unexplained cents can't be reconciled.
+
+**Fix:** `(amount * rate).quantize(QUANTUM, rounding=ROUND_HALF_UP)`
+
+**Spec:** "`Decimal` and Postgres `NUMERIC` only."
+
 ## Majors
 
-### 5. Reusing an idempotency key reports success for a quote that never ran
+### 6. Reusing an idempotency key reports success for a quote that never ran
 `fx.py:102-110`
 
 The lookup uses the key alone, without checking which quote it belongs to.
@@ -86,7 +97,7 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Spec:** Execution, step 2.
 
-### 6. Stale rates are quoted, and refresh hides it
+### 7. Stale rates are quoted, and refresh hides it
 `rates.py:36-40`, `fx.py:51`
 
 `refresh()` re-applies hard-coded rates, stamps them as new and returns `ok`. The stub is labelled, but nothing checks rate age either, so a real feed could fail unnoticed.
@@ -97,7 +108,7 @@ The lookup uses the key alone, without checking which quote it belongs to.
 
 **Spec:** the rate-source failure table.
 
-### 7. Parallel retries with one key get errors
+### 8. Parallel retries with one key get errors
 `fx.py:102-110, 172-177`
 
 The key is checked in one transaction and saved in another. Parallel retries all miss the check, then collide when saving.
@@ -108,20 +119,9 @@ The key is checked in one transaction and saved in another. Parallel retries all
 
 **Spec:** Execution, step 2.
 
-### 8. Quotes are calculated in floating point
-`fx.py:60`
-
-The module says it uses only `Decimal`, but this line converts both values to `float`.
-
-**Impact:** small today. 38,975 USD→EUR is quoted 36,036.28 but executes at 36,036.29. Errors hit about 1 quote in 100,000 for USD→EUR and none in four other pairs tested. I rank it above minor because fixing 4 turns this number into the amount paid, and because unexplained cents break reconciliation.
-
-**Fix:** `(amount * rate).quantize(QUANTUM, rounding=ROUND_HALF_UP)`
-
-**Spec:** "`Decimal` and Postgres `NUMERIC` only."
-
 ## Minors
 
-**9. Amount validation** (`app.py:48`, `fx.py:54`). `"abc"`, `"NaN"` and `"1e30"` return 500, because `InvalidOperation` is not a `ValueError`. Separately, 0.60 KES is quoted as 0.00 USD, taking the customer's money for nothing. Validate the amount, and reject quotes that round to zero.
+**9. Amount validation** (`app.py:48`, `fx.py:54`). `"abc"`, `"NaN"` and `"1e30"` return 500, because `InvalidOperation` is not a `ValueError`. Separately, 0.60 KES is quoted as 0.00 USD, taking the customer's money for nothing. Validate the amount, and set a minimum.
 
 **10. Running the tests deletes the app's database** (`db.py:8, 24-28`). Tests use the same `fx.db` and delete it before each one, so running `pytest` on a deployed machine erases the transaction history. Use a separate path.
 
@@ -130,6 +130,6 @@ The module says it uses only `Decimal`, but this line converts both values to `f
 **12. Debug mode is on** (`app.py:95`). `python app.py`, the documented way to run it, serves Flask's interactive console. It's PIN-protected and local-only, so this is minor unless the app is exposed. Turn it off by default.
 
 ## Looked at and not flagged
-- **`ROUND_HALF_UP`:** a valid, documented choice. My engine rounds down instead.
+- **`ROUND_HALF_UP`:** a valid, documented choice, and the one my engine uses.
 - **Crash during execution** (checked by reading only): the quote, transaction and key are saved in one SQLite transaction, so a crash leaves nothing half-written.
 - **SQLite and amounts stored as text:** acceptable here; the assignment allows SQLite.
