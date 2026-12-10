@@ -387,6 +387,28 @@ def test_quote_that_expires_while_waiting_for_its_lock_is_refused(
     assert_untouched(session, customer_id, quote_id)
 
 
+def test_quote_that_expires_while_waiting_for_a_balance_is_refused(
+    session, customer_id, quote_id
+):
+    with Session(get_engine()) as holder, ThreadPoolExecutor(1) as pool:
+        holder.execute(text("SELECT 1 FROM balances FOR UPDATE"))
+        session.execute(
+            text(
+                "UPDATE quotes SET expires_at = clock_timestamp() + interval '1 second'"
+                " WHERE id = :id"
+            ),
+            {"id": quote_id},
+        )
+        session.commit()
+        waiting = pool.submit(in_parallel, execution(quote_id, customer_id, "key-1"))
+        wait_until_blocked(session)
+        time.sleep(1.1)
+        holder.rollback()
+
+        assert waiting.result(timeout=10) == ["quote_expired"]
+    assert_untouched(session, customer_id, quote_id)
+
+
 # --- Interrupted executions --------------------------------------------------
 
 

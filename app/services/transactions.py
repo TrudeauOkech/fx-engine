@@ -71,13 +71,9 @@ def _execute(
             raise _idempotency_conflict()
         return previous, "replayed"
 
-    # 3. clock_timestamp() is the time now; now() would be when the transaction
-    # began, which may be long before the lock was granted.
+    # 3. A quote is single-use.
     if quote.executed_at is not None:
         raise _already_executed()
-    now = session.scalars(select(func.clock_timestamp())).one()
-    if now >= quote.expires_at:
-        raise AppError(410, "quote_expired", "The quote has expired.")
 
     # 4. Lock balances in a fixed order, so opposite conversions cannot deadlock.
     balances = dict(
@@ -93,6 +89,11 @@ def _execute(
             .with_for_update()
         ).all()
     )
+    # Check expiry only now that nothing is left to wait for. clock_timestamp() is the
+    # current time; now() would be when the transaction began, before any waiting.
+    now = session.scalars(select(func.clock_timestamp())).one()
+    if now >= quote.expires_at:
+        raise AppError(410, "quote_expired", "The quote has expired.")
     if balances[quote.source_currency] < quote.source_amount:
         raise AppError(409, "insufficient_funds", "The source balance is too low.")
 

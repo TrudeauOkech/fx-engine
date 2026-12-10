@@ -30,8 +30,8 @@ A quote stores its customer, amounts, rate, route, snapshot and correlation ID; 
 One `READ COMMITTED` transaction:
 1. Lock the quote (`FOR UPDATE`). Missing or another customer's: 404.
 2. Look up `(customer, idempotency key)`. Same quote: return the original result, even if now expired. Different quote: 409.
-3. Already executed: 409. Expired by `clock_timestamp()`, read after the lock is held: 410.
-4. Lock both balances in currency-code order. Insufficient funds: 409.
+3. Already executed: 409.
+4. Lock both balances in currency-code order. Expired by `clock_timestamp()`, read once every lock is held: 410. Insufficient funds: 409.
 5. Debit, credit, insert the transaction, mark the quote executed, commit.
 
 The lookup follows the lock so that concurrent retries see the winner's result. Any failure, including process death, rolls everything back, leaving the quote and key reusable. If a commit's outcome is unknown, the client retries with the same key.
