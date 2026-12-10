@@ -10,6 +10,7 @@
 | KES/NGN goes through USD and pays one spread | The customer should not pay twice because we have no direct rate. | We earn about half as much on this pair. |
 | Old rates get a higher spread, then are rejected | 48 hours at the normal price was too long. Rejecting immediately loses good trades. | 3% does not cover a large, sudden rate change. |
 | Rates from open.er-api.com | It has all four currencies and needs no API key. | Rates change only once a day. |
+| Use the backup rate source only when the main one fails | Claude's first version used the newest rates. Then losing the backup would have made the main source look too old. | The backup may have newer rates that we do not use. |
 
 ## Who decided what
 
@@ -17,7 +18,7 @@
 
 **Gemini:** I used it to test my architectural decisions.
 
-**Claude Code:** It wrote `SPEC.md` and `AGENTS.md` from my plan, then the code, tests, review and documents. It also chose the 1.00, 3%, 26-hour and 36-hour values.
+**Claude Code:** It wrote `SPEC.md` and `AGENTS.md` from my plan, then the code, tests, review and documents. It also chose the 1.00, 3%, 26-hour and 36-hour values, and the limits on rate jumps (10%, or 5% between sources).
 
 ## What I accepted, changed or rejected
 
@@ -36,7 +37,7 @@
 
 The most important test did not work. It stops the program between the debit and the credit, then checks that no money moved. But it stopped too early: if the code had wrongly saved the debit, the program would have stopped before that save, and the test would still have passed.
 
-We found this because `AGENTS.md` says to break the code on purpose and confirm that each such test fails. Now it stops just before the credit, and it catches the bug. Later, the same rule caught two more tests that passed without the code they protect. A test that passes is not proof until you have seen it fail.
+We found this because `AGENTS.md` says to break the code on purpose and confirm that each such test fails. Now it stops just before the credit, and it catches the bug. Later, the same rule caught three more tests that passed without the code they protect. A test that passes is not proof until you have seen it fail.
 
 ## What I did not trust without checking
 
