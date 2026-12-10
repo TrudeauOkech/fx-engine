@@ -4,6 +4,8 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import lru_cache
 
+from app.pricing import MIN_SPREAD
+
 DEFAULT_DATABASE_URL = "postgresql+psycopg://fx:fx@localhost:5544/fx"
 
 
@@ -24,8 +26,8 @@ def _age(name: str, default: int) -> timedelta:
 
 def _spread() -> Decimal:
     spread = Decimal(os.environ.get("FX_SPREAD", "0.01"))
-    if not spread.is_finite() or not 0 <= spread < 1:
-        raise ValueError("FX_SPREAD must be at least 0 and below 1")
+    if not spread.is_finite() or not MIN_SPREAD <= spread < 1:
+        raise ValueError(f"FX_SPREAD must be at least {MIN_SPREAD} and below 1")
     return spread
 
 

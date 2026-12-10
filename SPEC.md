@@ -7,13 +7,13 @@ Quotes and executes conversions between customer balances in USD, EUR, KES and N
 ## Money and rounding
 - Python `Decimal` and Postgres `NUMERIC` only. JSON amounts are strings; JSON numbers are rejected.
 - All four currencies have 2 minor units. Source amounts must be positive, with at most 2 decimals and no more than 10^12.
-- Only the final credit is rounded, with **`ROUND_DOWN`**. Rounding up can nearly double tiny amounts (6.95 NGN → $0.01 → 13.61 NGN), which is repeatable for profit. A quote that rounds to 0.00 is rejected.
+- Only the final credit is rounded, with **`ROUND_HALF_UP`**. It must be **at least 1.00** before rounding, or the quote is rejected: on tiny amounts rounding beats the spread (6.95 NGN → $0.01 → 13.61 NGN). From 1.00 up, a spread of 0.5% or more (enforced) always costs more than rounding can give.
 
 ## Rates, spread and routing
 - Source: open.er-api.com (USD base, updated daily). One immutable set of mid rates is stored per provider update.
 - Priced pairs: USD/EUR, USD/KES, USD/NGN, EUR/KES, EUR/NGN. EUR pairs are derived from the USD table.
 - `bid = mid × 0.99`, `ask = mid × 1.01` (1% spread, configurable). Selling the base pays `amount × bid`; buying it pays `amount / ask`.
-- **Only KES↔NGN crosses, always through USD.** It pays the spread on both legs with no rounding between them: `amount / ask(in) × bid(out)`, about 1.98% below mid.
+- **Only KES↔NGN crosses, always through USD.** Spreads do not compound: the first leg is at mid, the second pays the spread, with no rounding between: `amount / mid(in) × bid(out)`.
 
 | Rate-source condition | Behaviour |
 |---|---|

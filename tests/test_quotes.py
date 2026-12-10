@@ -66,13 +66,13 @@ def test_cross_quote_shows_both_legs(ask, snapshot_id):
         source_currency="KES", destination_currency="NGN", source_amount="13130"
     ).json()
 
-    assert quote["destination_amount"] == "138600.00"
+    assert quote["destination_amount"] == "139986.00"
     legs = [
         (x["source"], x["destination"], x["side"], Decimal(x["mid"]), Decimal(x["rate"]))
         for x in quote["legs"]
     ]
     assert legs == [
-        ("KES", "USD", "ask", Decimal("130"), Decimal("131.3")),
+        ("KES", "USD", "mid", Decimal("130"), Decimal("130")),
         ("USD", "NGN", "bid", Decimal("1400"), Decimal("1386")),
     ]
 

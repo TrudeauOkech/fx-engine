@@ -63,7 +63,7 @@ def _price_and_store(
         ) from exc
     except AmountTooSmallError as exc:
         raise AppError(
-            422, "amount_too_small", "The converted amount rounds down to zero."
+            422, "amount_too_small", "The converted amount is below the 1.00 minimum."
         ) from exc
 
     # The database clock also decides expiry, so app server clocks never matter.
