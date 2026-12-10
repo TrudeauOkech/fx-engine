@@ -1,15 +1,15 @@
 # FX Engine
 
-Quotes and executes conversions between USD, EUR, KES and NGN customer balances. FastAPI and PostgreSQL.
+This service gives customers a price to change money between USD, EUR, KES and NGN, and then makes the conversion. It uses FastAPI and PostgreSQL.
 
-- [SPEC.md](SPEC.md): behaviour and invariants
-- [DECISIONS.md](DECISIONS.md): trade-offs, and how AI was used
+- [SPEC.md](SPEC.md): what the service must do
+- [DECISIONS.md](DECISIONS.md): our choices, and how we used AI
 - [REVIEW.md](REVIEW.md): review of `planted_bugs/`
-- [AGENTS.md](AGENTS.md): instructions given to the coding agent
+- [AGENTS.md](AGENTS.md): instructions for the AI coding agent
 
 ## Run it
 
-You need Docker and [uv](https://docs.astral.sh/uv/). PostgreSQL runs on port 5544 to avoid clashing with a local one.
+You need Docker and [uv](https://docs.astral.sh/uv/). PostgreSQL uses port 5544, so it does not conflict with one you already run.
 
 ```bash
 docker compose up -d --wait db
@@ -18,7 +18,7 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app
 ```
 
-API docs are at http://127.0.0.1:8000/docs. Rates are fetched at startup, so this needs internet access.
+API docs are at http://127.0.0.1:8000/docs. The service gets exchange rates when it starts, so you need an internet connection.
 
 ### Try it
 
@@ -39,28 +39,28 @@ curl -s $B/customers/$C/balances
 uv run pytest
 ```
 
-222 tests, about 11 seconds, run against a separate `fx_test` database that is recreated each time.
+There are 222 tests. They take about 11 seconds. They use a separate database, `fx_test`, which is created again for each run.
 
 | Requirement | Evidence |
 |---|---|
-| Decimal precision | [test_pricing.py](tests/test_pricing.py): Hypothesis compares all 12 currency directions with exact fractions, and checks that rounding never beats the mid rate and no round trip profits |
-| Concurrency | [test_execution.py](tests/test_execution.py), `-k parallel`: 12 connections on one quote, one key across quotes, and overdrawing one balance |
+| Decimal precision | [test_pricing.py](tests/test_pricing.py): tests all 12 currency directions with many random amounts. Prices must match exact fractions, and customers must not profit from rounding or from converting back |
+| Concurrency | [test_execution.py](tests/test_execution.py), `-k parallel`: 12 connections at once use the same quote, the same key for different quotes, or the same balance |
 | Idempotency | `test_execution.py`, `-k "retry or key"` |
-| Atomicity | `test_execution.py`, `-k "killed or between or second_leg or insufficient"`: a real process killed with `SIGKILL` after the debit and before the credit, and a second leg that would go negative |
-| Rate-source failure | [test_provider.py](tests/test_provider.py) and [test_rates.py](tests/test_rates.py): down, slow, malformed, older, stale, implausible jumps and the backup source, using a real HTTP server |
+| Atomicity | `test_execution.py`, `-k "killed or between or second_leg or insufficient"`: we stop a real process between the debit and the credit. We also test a second step that fails because there is not enough money |
+| Rate-source failure | [test_provider.py](tests/test_provider.py) and [test_rates.py](tests/test_rates.py): the source is down, slow or old, sends bad data, or sends a rate that changes too much. We also test the backup source |
 | Balances match the ledger | [test_reconciliation.py](tests/test_reconciliation.py) |
 | Observability | [test_observability.py](tests/test_observability.py) |
 
-While building, I broke the code on purpose (removing locks, constraints and checks) to confirm these tests fail. [DECISIONS.md](DECISIONS.md) covers what that found.
+We removed locks, database rules and checks on purpose, to make sure that the tests fail without them. [DECISIONS.md](DECISIONS.md) says what we found.
 
-### Concurrency against a live server
+### Test parallel requests on a running server
 
 ```bash
 uv run uvicorn app.main:app --workers 4
 uv run python scripts/parallel_execute.py   # in another terminal
 ```
 
-Sends 50 simultaneous executions of one quote to four server processes:
+This sends 50 requests at the same time to execute one quote. The server has four processes. Only one conversion is made:
 
 ```
 same key      : statuses {200: 50}, transactions 1, USD 900.00, KES 12877.25 (quoted 12877.25)
@@ -69,52 +69,52 @@ different keys: statuses {200: 1, 409: 49}, transactions 1, USD 900.00, KES 1287
 
 ### Speed
 
-On a laptop, with 50 clients at once:
+We tested on a laptop, with 50 clients at the same time. 99% of requests were faster than the p99 time.
 
 | Server processes | Quotes | Executions |
 |---|---|---|
 | 1 | 760/s, p99 160 ms | 420/s, p99 220 ms |
 | 4 | 1,210/s, p99 80 ms | 730/s, p99 140 ms |
 
-Each process opens up to 15 database connections, so with PostgreSQL's default limit of 100, run at most six.
+Each process can open 15 database connections. PostgreSQL allows 100 by default, so do not run more than six processes.
 
-A longer test ran quotes and executions together for 13 minutes against four processes:
+We also ran a longer test: quotes and executions together for 13 minutes, with four processes.
 
 ```bash
 uv run --script scripts/load_test.py   # [base-url] [minutes] [clients]
 ```
 
-It made about 340,000 conversions with no errors, usually 440 to 510 a second. Speed fell to 180 for a short time while the laptop was busy, then recovered. Afterwards, every balance matched the ledger.
+It made about 340,000 conversions with no errors. The usual speed was 440 to 510 conversions per second. It fell to 180 for a short time while the laptop was busy, then became normal again. After the test, every balance matched the ledger.
 
 ## When things fail
 
-| Failure | Result |
+| Problem | What happens |
 |---|---|
-| Process dies before commit | The database undoes everything; the same request can be retried |
-| Response lost after commit | Retrying with the same key returns the original transaction |
-| Not enough money | 409; quote and key stay usable until the quote expires |
-| Main rate source down or not updating | Uses the backup, [FloatRates](https://www.floatrates.com) |
-| A rate moves more than 10% | Used only if the other source agrees within 5%; otherwise keeps the last good rates |
-| Both rate sources down | Keeps the last good rates, logs the cause, and retries after 1 minute, then 2, 4 and so on, up to an hour |
-| Rates stale (source updated > 26 h ago, or no fetch for 2 h) | New quotes use a 3% spread instead of 1% |
-| Rates expired (source updated > 36 h ago) | New quotes get 503; issued quotes still execute at their price |
-| Request waits over 10 s for a lock | 500; nothing changes, and the same request can be retried |
-| Machine loses power mid-request | PostgreSQL releases its locks after 30 s |
-| Database down | `/healthz` returns 503 |
+| The server stops during a conversion | The database cancels the whole conversion. Send the same request again. |
+| The conversion is done, but the response is lost | Send the same key again to get the original transaction. No money moves twice. |
+| Not enough money | Returns 409. The customer can try again until the quote expires. |
+| Main rate source down or not updating | We use the backup source, [FloatRates](https://www.floatrates.com). |
+| A rate moves more than 10% | We use the new rate only if the other source is within 5% of it. If not, we keep the last good rates. |
+| Both rate sources down | We keep the last good rates and log the cause. We try again after 1 minute, then 2, then 4, up to one hour. |
+| Rates are old: the source updated them over 26 hours ago, or our last good check was over 2 hours ago | New quotes use a 3% spread instead of 1%. |
+| Rates are too old: the source updated them over 36 hours ago | New quotes return 503. Existing quotes keep their price and still work. |
+| A request waits over 10 seconds for a database lock | Returns 500. Nothing changes. Send the same request again. |
+| The server machine loses power during a request | PostgreSQL releases the locks after 30 seconds. |
+| The database is down | `/healthz` returns 503. |
 
-## Observability
+## Monitoring
 
-`/healthz` checks the database. `/metrics` exposes Prometheus counts for quotes, executions and rate refreshes by outcome, plus request counts and latency by endpoint.
+`/healthz` checks the database. `/metrics` gives numbers to Prometheus: the results of quotes, executions and rate updates, the age of the rates, and the count and speed of requests.
 
-[ops/alerts.yml](ops/alerts.yml) has Prometheus alerts for old rates, a failing rate source and a stopped server. They have their own [tests](ops/alerts_test.yml).
+[ops/alerts.yml](ops/alerts.yml) has Prometheus alerts. They warn you when rates are old, a rate source fails, or the server stops. The alerts have [tests](ops/alerts_test.yml) too.
 
-This checks every balance against the ledger, logs any difference, and exits with 1 if it finds one. Run it on a schedule:
+The ledger is the history of every balance change. This command compares every balance with it. If it finds a difference, it logs it and exits with code 1. Run it regularly:
 
 ```bash
 uv run python -m app.reconcile
 ```
 
-Logs are one JSON object per line. An execution carries its quote's request ID as `quote_correlation_id`, linking the two requests. Here, a quote, its execution and a retry:
+Each log line is one JSON object. An execution log also has the ID of the request that made the quote (`quote_correlation_id`), so you can connect the two. This example shows a quote, its execution and a retry:
 
 ```json
 {"time": "2026-12-10T11:36:49.830396+00:00", "level": "INFO", "logger": "app.services.quotes", "event": "quote", "correlation_id": "demo-quote", "customer_id": "5c18d807-cce4-490e-b22a-859fa34cde91", "outcome": "created", "quote_id": "e51c011b-e9ee-4fa1-9342-8577dbe958d1", "spread": "0.01"}
@@ -122,11 +122,11 @@ Logs are one JSON object per line. An execution carries its quote's request ID a
 {"time": "2026-12-10T11:36:49.864994+00:00", "level": "INFO", "logger": "app.services.transactions", "event": "execution", "correlation_id": "demo-retry", "quote_id": "e51c011b-e9ee-4fa1-9342-8577dbe958d1", "customer_id": "5c18d807-cce4-490e-b22a-859fa34cde91", "quote_correlation_id": "demo-quote", "outcome": "replayed", "transaction_id": "b9a3433e-49c7-4605-8bc5-cf4badae1496"}
 ```
 
-Send `X-Request-ID` to choose the ID; otherwise one is generated and returned.
+To choose the request ID, send an `X-Request-ID` header. If you do not, the server makes one and returns it.
 
-## Configuration
+## Settings
 
-All optional environment variables:
+You can change these with environment variables. All are optional. Names that end in `SECONDS` are times in seconds.
 
 | Variable | Default |
 |---|---|
@@ -147,19 +147,19 @@ All optional environment variables:
 
 ## Known limitations
 
-- **Daily rates.** The main source updates once a day, so prices can lag the market by a day, or 36 hours during an outage. A 3% spread won't cover a sharp devaluation. A real product needs a faster source.
-- **A real jump needs two sources.** If one source is down when a currency moves more than 10%, the engine keeps the old rates. They expire after 36 hours, unless someone raises `FX_MAX_RATE_JUMP`.
-- **Metrics are per process.** With several workers, each scrape sees only one.
-- **Nothing is deployed.** The alert rules and ledger check are ready, but still need a Prometheus server and a scheduler.
+- **Rates change once a day.** Our prices can be one day behind the market, or 36 hours if the source fails. The 3% spread does not cover a large, sudden change. A real product needs faster rates.
+- **A large change needs both sources.** If a rate moves more than 10% while one source is down, we keep the old rates. After 36 hours, new quotes stop. To accept the new rates sooner, increase `FX_MAX_RATE_JUMP`.
+- **Each server process has its own metrics.** With more than one process, Prometheus sees only one at a time.
+- **The service is not deployed.** The alerts need a Prometheus server. The ledger check needs a scheduler.
 
 ## With another day
 
-Most important first:
+We would do these next, most important first:
 
-1. **Security.** Add login, so customers can only use their own money and only staff can add test credits or refresh rates. Limit how many requests each user can send.
-2. **Our own balances.** Record our side of each conversion, to see what we hold and earn. Stop quoting a currency when we run low.
-3. **Better rates.** Use a paid live source, with a higher spread for currencies that move more, such as NGN.
-4. **Limits and reversals.** Set daily limits per customer. Let staff reverse a conversion with new ledger entries, so history never changes.
-5. **Deployment.** Run tests on every push, build a Docker image, and combine metrics from all workers.
-6. **Tests on real hardware.** Repeat the load test on production-like machines, and cut the network and power during it.
-7. **Cleanup.** Delete quotes that expired unused.
+1. **Security.** Add login. Customers could then use only their own money, and only staff could add test money or update rates. Limit how many requests each user can send.
+2. **Our own money.** Record how much of each currency we have and how much we earn. Stop quotes for a currency when we have too little of it.
+3. **Better rates.** Pay for live rates. Use a higher spread for currencies that change more, such as NGN.
+4. **Limits and reversals.** Set a daily limit for each customer. Let staff reverse a conversion by adding new ledger entries, not by changing old ones.
+5. **Deployment.** Run the tests on every push. Build a Docker image. Combine the metrics from all processes.
+6. **Tests on real servers.** Run the load test on servers like those in production. Cut the network and the power during the test.
+7. **Cleanup.** Delete expired quotes that nobody used.
