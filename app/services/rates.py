@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.currency import Currency
 from app.errors import AppError
+from app.metrics import RATE_REFRESHES
 from app.models import RateSnapshot
 from app.provider import ProviderError, ProviderRates, RateProvider
 
@@ -24,12 +25,15 @@ def refresh_rates(session: Session, provider: RateProvider) -> RefreshOutcome:
     try:
         # Fetch before touching the session, so no transaction spans the HTTP call.
         fetched = provider.fetch()
-        return _store(session, fetched)
+        outcome = _store(session, fetched)
     except ProviderError as exc:
+        RATE_REFRESHES.labels("failed").inc()
         logger.warning("rate refresh failed, keeping last snapshot: %s", exc)
         raise AppError(
             503, "rate_refresh_failed", "Exchange rates could not be refreshed."
         ) from exc
+    RATE_REFRESHES.labels(outcome).inc()
+    return outcome
 
 
 def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:

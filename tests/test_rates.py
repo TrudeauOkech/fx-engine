@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -194,6 +195,23 @@ def test_refresh_failure_hides_provider_details(client, provider):
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "rate_refresh_failed"
     assert "secret-host" not in response.text
+
+
+def test_refresh_outcomes_are_counted(client, provider):
+    def counts():
+        return [
+            REGISTRY.get_sample_value("fx_rate_refreshes_total", {"outcome": o}) or 0
+            for o in ("stored", "renewed", "failed")
+        ]
+
+    before = counts()
+    client.post("/rates/refresh")
+    client.post("/rates/refresh")
+    provider.result = ProviderError("down")
+    client.post("/rates/refresh")
+
+    assert [b - a for a, b in zip(before, counts())] == [1, 1, 1]
+    assert 'fx_rate_refreshes_total{outcome="failed"}' in client.get("/metrics").text
 
 
 def test_stale_rates_are_still_visible_but_flagged(client, provider, session):

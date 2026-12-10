@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from app.config import get_settings
 from app.correlation import CorrelationMiddleware
 from app.errors import register_error_handlers
-from app.routes import customers, health, rates
+from app.routes import customers, health, metrics, rates
 from app.scheduler import refresh_forever
 
 
@@ -25,4 +25,5 @@ app.add_middleware(CorrelationMiddleware)
 register_error_handlers(app)
 app.include_router(customers.router)
 app.include_router(health.router)
+app.include_router(metrics.router)
 app.include_router(rates.router)
