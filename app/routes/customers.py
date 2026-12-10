@@ -1,16 +1,13 @@
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from fastapi import APIRouter
 
-from app.db import get_session
 from app.models import Balance, Customer
+from app.routes.deps import SessionDep
 from app.schemas import BalanceOut, BalancesOut, CreditIn, CustomerOut
 from app.services import customers
 
 router = APIRouter(prefix="/customers")
-SessionDep = Annotated[Session, Depends(get_session)]
 
 
 @router.post("", status_code=201, response_model=CustomerOut)

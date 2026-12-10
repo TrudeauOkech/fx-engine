@@ -1,17 +1,15 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import get_session
 from app.pricing import all_pair_rates
 from app.provider import RateProvider, get_provider
+from app.routes.deps import SessionDep
 from app.schemas import PairRateOut, RatesOut, RefreshOut
 from app.services import rates
 
 router = APIRouter(prefix="/rates")
-SessionDep = Annotated[Session, Depends(get_session)]
 
 
 @router.get("")

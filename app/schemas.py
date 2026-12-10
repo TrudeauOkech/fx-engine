@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from app.currency import Currency
+from app.pricing import Side
 from app.services.rates import RefreshOutcome
 
 _AMOUNT = re.compile(r"[0-9]{1,13}(\.[0-9]{1,2})?")
@@ -68,3 +69,35 @@ class RatesOut(BaseModel):
 
 class RefreshOut(BaseModel):
     outcome: RefreshOutcome
+
+
+class QuoteIn(BaseModel):
+    customer_id: uuid.UUID
+    source_currency: Currency
+    destination_currency: Currency
+    source_amount: Amount
+
+
+class LegOut(BaseModel):
+    source: Currency
+    destination: Currency
+    side: Side
+    mid: Decimal
+    rate: Decimal
+
+
+class QuoteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    source_currency: Currency
+    destination_currency: Currency
+    source_amount: Decimal
+    destination_amount: Decimal
+    effective_rate: Decimal
+    spread: Decimal
+    legs: list[LegOut]
+    rate_snapshot_id: uuid.UUID
+    created_at: datetime
+    expires_at: datetime

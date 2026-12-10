@@ -11,6 +11,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.currency import Currency
@@ -73,3 +74,35 @@ class RateSnapshot(Base):
             Currency.KES: self.kes,
             Currency.NGN: self.ngn,
         }
+
+
+class Quote(Base):
+    """A fixed price. Execution uses these stored amounts and never reprices."""
+
+    __tablename__ = "quotes"
+    __table_args__ = (
+        CheckConstraint(
+            "source_amount > 0 AND destination_amount > 0",
+            name="ck_quotes_amounts_positive",
+        ),
+        CheckConstraint(
+            "source_currency IN ('EUR', 'KES', 'NGN', 'USD')"
+            " AND destination_currency IN ('EUR', 'KES', 'NGN', 'USD')"
+            " AND source_currency <> destination_currency",
+            name="ck_quotes_currencies",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id"))
+    source_currency: Mapped[str] = mapped_column(String(3))
+    destination_currency: Mapped[str] = mapped_column(String(3))
+    source_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
+    destination_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
+    effective_rate: Mapped[Decimal] = mapped_column(Numeric(24, 12))
+    spread: Mapped[Decimal] = mapped_column(Numeric())
+    legs: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
+    rate_snapshot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("rate_snapshots.id"))
+    correlation_id: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
