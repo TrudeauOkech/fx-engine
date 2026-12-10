@@ -41,6 +41,8 @@ The test stopped the program immediately after the debit. If the code had wrongl
 
 We found this because `AGENTS.md` has a rule: for each test like this, break the code on purpose and confirm that the test fails. We added the wrong save, and the test still passed. Now the test stops the program just before the credit, and it fails when the bug is present.
 
+This happened again in the final checks. Two new tests passed even after we removed the code they were meant to protect. One test started checking too late, and the other used the wrong input. We corrected both, and now they fail when that code is removed. The lesson: a test that passes is not proof until you have seen it fail.
+
 ## What I did not trust without checking
 
 Claude Code ran these checks. I focused on reviewing the decisions.
@@ -53,5 +55,5 @@ Claude Code ran these checks. I focused on reviewing the decisions.
 
 ## Time
 
-- **Total time:** about 10 hours, including planning.
-- **Active time:** about 3.5 hours. Planning took 2.5 hours. Building, reviewing and writing with Claude Code took about one hour.
+- **Total time:** about 11 hours, including planning and breaks.
+- **Active time:** about 4 hours. Planning took 2.5 hours. Building, reviewing, testing and writing with Claude Code took about 1.5 hours.
