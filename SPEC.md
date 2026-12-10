@@ -10,19 +10,22 @@ Quotes and executes conversions between customer balances in USD, EUR, KES and N
 - Only the final credit is rounded, with **`ROUND_HALF_UP`**. It must be **at least 1.00** before rounding, or the quote is rejected: on tiny amounts rounding beats the spread (6.95 NGN → $0.01 → 13.61 NGN). From 1.00 up, a spread of 0.5% or more (enforced) always costs more than rounding can give.
 
 ## Rates, spread and routing
-- Source: open.er-api.com (USD base, updated daily). One immutable set of mid rates is stored per provider update.
+- Sources: open.er-api.com (USD base, updated daily), with FloatRates as backup. Both are fetched on each refresh. The backup is used only if the main source fails, is older than stored, or is > 26 h old. One immutable set of mid rates is stored per provider update, with its source.
 - Priced pairs: USD/EUR, USD/KES, USD/NGN, EUR/KES, EUR/NGN. EUR pairs are derived from the USD table.
 - `bid = mid × 0.99`, `ask = mid × 1.01` (1% spread, configurable). Selling the base pays `amount × bid`; buying it pays `amount / ask`.
 - **Only KES↔NGN crosses, always through USD.** Spreads do not compound: the first leg is at mid, the second pays the spread, with no rounding between: `amount / mid(in) × bid(out)`.
 
 | Rate-source condition | Behaviour |
 |---|---|
-| Down, slow (> 5 s), malformed, missing a currency, rate ≤ 0, or older than stored | Keep the last snapshot; log and count the failure |
+| One source down, slow (> 5 s), malformed, missing a currency or rate ≤ 0 | Use the other; log and count the failure |
+| Both sources unusable, or older than stored | Keep the last snapshot; log and count the failure |
+| Any rate moves > 10% from the last snapshot | Use only if the other source agrees within 5% on every rate; otherwise keep the last snapshot |
+| No snapshot yet | Both sources must agree within 5%; if only one responds, use it |
 | Same provider timestamp | Keep the rates; renew `fetched_at` |
 | Stale: `fetched_at` > 2 h or `provider_as_of` > 26 h old | New quotes use a 3% spread |
 | Expired: `provider_as_of` > 36 h old, or no snapshot | New quotes return 503; issued quotes still execute |
 
-Refresh runs hourly, never inside a financial transaction.
+Refresh runs hourly. After a failure it retries in 1 minute, doubling each time up to an hour. It never runs inside a financial transaction.
 
 ## Quotes
 A quote stores its customer, amounts, rate, route, snapshot and correlation ID; execution never reprices it. It is single-use and valid while `now < created_at + 60 s`. Balance is checked at execution, not at quote time.
