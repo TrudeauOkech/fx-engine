@@ -1,12 +1,8 @@
 import re
 
+import pytest
 from alembic import command
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
-from app.db import get_session
-from app.main import app
 from app.services import customers
 
 
@@ -18,22 +14,6 @@ def test_healthz_ok(client):
     response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "database": "ok"}
-
-
-def test_healthz_reports_unreachable_database():
-    def dead_session():
-        engine = create_engine("postgresql+psycopg://fx:fx@127.0.0.1:1/fx")
-        with Session(engine) as session:
-            yield session
-
-    app.dependency_overrides[get_session] = dead_session
-    try:
-        response = TestClient(app).get("/healthz")
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "database_unavailable"
 
 
 def test_supplied_request_id_is_returned(client):
@@ -59,7 +39,40 @@ def test_unexpected_error_hides_details_but_is_traceable(client, monkeypatch):
     assert response.headers.get_list("X-Request-ID") == ["trace-me"]
 
 
-def test_unknown_path_uses_the_error_format(client):
-    response = client.get("/nope")
-    assert response.status_code == 404
-    assert set(response.json()["error"]) == {"code", "message", "correlation_id"}
+@pytest.mark.parametrize(
+    ("method", "path", "status", "code"),
+    [
+        ("GET", "/nope", 404, "not_found"),
+        ("DELETE", "/customers", 405, "method_not_allowed"),
+        ("GET", "/quotes/not-a-uuid", 422, "invalid_request"),
+        ("POST", "/quotes", 422, "invalid_request"),
+    ],
+)
+def test_every_error_has_the_same_shape(client, method, path, status, code):
+    response = client.request(method, path, headers={"X-Request-ID": "abc"})
+
+    assert response.status_code == status
+    error = response.json()["error"]
+    assert set(error) == {"code", "message", "correlation_id"}
+    assert (error["code"], error["correlation_id"]) == (code, "abc")
+
+
+def test_unreadable_body_is_an_invalid_request(client):
+    response = client.post(
+        "/quotes", content=b"\x00" * 5, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_api_docs_describe_what_the_api_does(client):
+    schema = client.get("/openapi.json").json()
+
+    assert "HTTPValidationError" not in schema["components"]["schemas"]
+    for path, operations in schema["paths"].items():
+        for operation in operations.values():
+            for status in ("4XX", "5XX"):
+                error = operation["responses"][status]["content"]["application/json"]
+                assert error["schema"]["$ref"].endswith("/ErrorOut"), path
+    amount = schema["components"]["schemas"]["QuoteIn"]["properties"]["source_amount"]
+    assert amount["type"] == "string"

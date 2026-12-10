@@ -58,7 +58,7 @@ class OpenErApi:
 
 def get_provider() -> RateProvider:
     settings = get_settings()
-    return OpenErApi(settings.rates_url, settings.rates_timeout)
+    return OpenErApi(settings.rates_url, settings.rates_timeout.total_seconds())
 
 
 def _reject_constant(name: str) -> None:
@@ -67,9 +67,7 @@ def _reject_constant(name: str) -> None:
 
 def _parse(body: bytes) -> ProviderRates:
     try:
-        data = json.loads(
-            body, parse_float=Decimal, parse_constant=_reject_constant
-        )
+        data = json.loads(body, parse_float=Decimal, parse_constant=_reject_constant)
     except ValueError as exc:
         raise ProviderError("response is not valid JSON") from exc
 

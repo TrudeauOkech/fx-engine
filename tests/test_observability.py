@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app import scheduler
-from app.db import get_session
+from app.db import get_engine, get_session
 from app.logs import JsonFormatter
 from app.main import app
 from app.services import customers
@@ -136,6 +136,31 @@ def test_refused_quote_is_logged(client, logs, quote):
     assert logs("quote")[-1]["outcome"] == "same_currency"
 
 
+def test_unexpected_quote_failure_is_counted_and_logged(client, logs, quote):
+    before = REGISTRY.get_sample_value("fx_quotes_total", {"outcome": "internal_error"})
+    with Session(get_engine()) as session:
+        session.execute(text("ALTER TABLE quotes RENAME TO hidden"))
+        session.commit()
+        try:
+            client.post(
+                "/quotes",
+                json={
+                    "customer_id": quote["customer_id"],
+                    "source_currency": "USD",
+                    "destination_currency": "KES",
+                    "source_amount": "1",
+                },
+            )
+        finally:
+            session.execute(text("ALTER TABLE hidden RENAME TO quotes"))
+            session.commit()
+
+    entry = logs("quote")[-1]
+    assert (entry["level"], entry["outcome"]) == ("ERROR", "internal_error")
+    after = REGISTRY.get_sample_value("fx_quotes_total", {"outcome": "internal_error"})
+    assert after == (before or 0) + 1
+
+
 def test_idempotency_keys_are_not_logged(client, logs, quote):
     execute(client, quote, key="secret-key")
     assert logs("execution")
@@ -222,10 +247,12 @@ def test_unreachable_database_cause_is_logged(logs):
 
     app.dependency_overrides[get_session] = dead_session
     try:
-        TestClient(app).get("/healthz")
+        response = TestClient(app).get("/healthz")
     finally:
         app.dependency_overrides.clear()
 
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "database_unavailable"
     (entry,) = logs("database unavailable")
     assert entry["level"] == "ERROR"
     assert "refused" in entry["exception"]

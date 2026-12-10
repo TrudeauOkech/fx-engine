@@ -33,7 +33,9 @@ def migrated_database(alembic_config: Config) -> Iterator[None]:
 
     admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
     with admin.connect() as connection:
-        connection.execute(text(f'DROP DATABASE IF EXISTS "{url.database}" WITH (FORCE)'))
+        connection.execute(
+            text(f'DROP DATABASE IF EXISTS "{url.database}" WITH (FORCE)')
+        )
         connection.execute(text(f'CREATE DATABASE "{url.database}"'))
     admin.dispose()
 

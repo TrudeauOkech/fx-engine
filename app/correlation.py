@@ -23,7 +23,9 @@ class CorrelationMiddleware:
             return
 
         supplied = Headers(scope=scope).get(HEADER, "")
-        correlation_id = supplied if _ACCEPTED.fullmatch(supplied) else str(uuid.uuid4())
+        correlation_id = (
+            supplied if _ACCEPTED.fullmatch(supplied) else str(uuid.uuid4())
+        )
         scope.setdefault("state", {})["correlation_id"] = correlation_id
         current_correlation_id.set(correlation_id)
 

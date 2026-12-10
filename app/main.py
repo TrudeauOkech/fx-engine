@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app.config import get_settings
 from app.correlation import CorrelationMiddleware
-from app.errors import register_error_handlers
+from app.errors import ErrorOut, register_error_handlers
 from app.logs import configure_logging
 from app.request_log import RequestLogMiddleware
 from app.routes import customers, health, metrics, quotes, rates, transactions
@@ -17,14 +17,20 @@ configure_logging()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    task = asyncio.create_task(refresh_forever(get_settings().refresh_interval))
+    task = asyncio.create_task(
+        refresh_forever(get_settings().refresh_interval.total_seconds())
+    )
     yield
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
 
 
-app = FastAPI(title="FX Engine", lifespan=lifespan)
+app = FastAPI(
+    title="FX Engine",
+    lifespan=lifespan,
+    responses={"4XX": {"model": ErrorOut}, "5XX": {"model": ErrorOut}},
+)
 app.add_middleware(RequestLogMiddleware)
 app.add_middleware(CorrelationMiddleware)
 register_error_handlers(app)

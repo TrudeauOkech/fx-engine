@@ -1,5 +1,6 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -11,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import scheduler
-from app.config import Settings
+from app.config import get_settings
 from app.currency import Currency
 from app.db import get_engine
 from app.errors import AppError
@@ -96,7 +97,9 @@ def test_failed_or_older_update_keeps_the_last_snapshot(session, caplog, failure
         refresh(session, failure)
 
     assert (caught.value.status, caught.value.code) == (503, "rate_refresh_failed")
-    assert "keeping last snapshot" in caplog.text
+    assert caplog.records[-1].fields["outcome"] == "rate_refresh_failed"
+    assert caplog.records[-1].levelname == "WARNING"
+    assert caplog.records[-1].fields["reason"]
     (after,) = snapshots(session)
     assert (after.ngn, after.fetched_at) == (Decimal("1400"), fetched_at)
     assert get_quote_terms(session).snapshot.ngn == Decimal("1400")
@@ -191,10 +194,13 @@ def test_rates_api(client, provider):
     pairs = {p["base"] + p["quote"]: p for p in data["pairs"]}
     assert set(pairs) == {"USDEUR", "USDKES", "USDNGN", "EURKES", "EURNGN"}
     usd_kes = pairs["USDKES"]
-    assert all(isinstance(usd_kes[k], str) for k in ("mid", "bid", "ask"))
-    assert Decimal(usd_kes["mid"]) == 130
-    assert Decimal(usd_kes["bid"]) == Decimal("128.70")
-    assert Decimal(usd_kes["ask"]) == Decimal("131.30")
+    assert usd_kes == {
+        "base": "USD",
+        "quote": "KES",
+        "mid": "130",
+        "bid": "128.7",
+        "ask": "131.3",
+    }
     assert Decimal(pairs["EURKES"]["mid"]) == Decimal("162.5")
 
 
@@ -212,7 +218,7 @@ def test_refresh_outcomes_are_counted(client, provider):
     def counts():
         return [
             REGISTRY.get_sample_value("fx_rate_refreshes_total", {"outcome": o}) or 0
-            for o in ("stored", "renewed", "failed")
+            for o in ("stored", "renewed", "rate_refresh_failed")
         ]
 
     before = counts()
@@ -222,7 +228,10 @@ def test_refresh_outcomes_are_counted(client, provider):
     client.post("/rates/refresh")
 
     assert [b - a for a, b in zip(before, counts())] == [1, 1, 1]
-    assert 'fx_rate_refreshes_total{outcome="failed"}' in client.get("/metrics").text
+    assert (
+        'fx_rate_refreshes_total{outcome="rate_refresh_failed"}'
+        in client.get("/metrics").text
+    )
 
 
 @pytest.mark.parametrize(
@@ -243,7 +252,7 @@ def test_old_rates_are_visible_and_flagged(client, provider, session, age, fresh
 
 def test_stale_spread_cannot_be_cheaper_than_normal():
     with pytest.raises(ValueError):
-        Settings(spread=Decimal("0.02"), stale_spread=Decimal("0.01"))
+        replace(get_settings(), stale_spread=Decimal("0.009"))
 
 
 def test_scheduler_runs_at_startup_and_survives_failures(database, monkeypatch):

@@ -13,6 +13,7 @@ from app.currency import Currency
 from app.errors import AppError
 from app.metrics import RATE_REFRESHES
 from app.models import RateSnapshot
+from app.outcomes import record_outcome
 from app.provider import ProviderError, ProviderRates, RateProvider
 
 logger = logging.getLogger(__name__)
@@ -36,19 +37,19 @@ class RefreshOutcome(StrEnum):
 
 
 def refresh_rates(session: Session, provider: RateProvider) -> RefreshOutcome:
-    try:
-        # Fetch before touching the session, so no transaction spans the HTTP call.
-        fetched = provider.fetch()
-        outcome = _store(session, fetched)
-    except ProviderError as exc:
-        RATE_REFRESHES.labels("failed").inc()
-        logger.warning("rate refresh failed, keeping last snapshot: %s", exc)
-        raise AppError(
-            503, "rate_refresh_failed", "Exchange rates could not be refreshed."
-        ) from exc
-    RATE_REFRESHES.labels(outcome).inc()
-    logger.info("rate refresh", extra={"fields": {"outcome": outcome}})
-    return outcome
+    """Store the provider's latest rates, or keep the last snapshot if that fails."""
+    with record_outcome(logger, "rate refresh", RATE_REFRESHES) as result:
+        try:
+            # Fetch before touching the session, so no transaction spans the HTTP call.
+            fetched = provider.fetch()
+            outcome = _store(session, fetched)
+        except ProviderError as exc:
+            result["reason"] = str(exc)
+            raise AppError(
+                503, "rate_refresh_failed", "Exchange rates could not be refreshed."
+            ) from exc
+        result["outcome"] = outcome
+        return outcome
 
 
 def _store(session: Session, fetched: ProviderRates) -> RefreshOutcome:
@@ -91,7 +92,7 @@ def get_quote_terms(session: Session) -> QuoteTerms:
     """Return what to quote with, or refuse if rates have expired."""
     snapshot, freshness, now = get_latest_snapshot(session)
     if freshness is Freshness.EXPIRED:
-        raise AppError(503, "rates_expired", "Exchange rates are too old to quote from.")
+        raise AppError(503, "rates_expired", "Exchange rates are too old to use.")
     return QuoteTerms(snapshot, spread_for(freshness), now)
 
 

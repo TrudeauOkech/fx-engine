@@ -1,13 +1,15 @@
 import logging
 import uuid
 
+import psycopg
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.errors import AppError, quote_not_found
+from app.errors import AppError, not_found
 from app.metrics import EXECUTIONS
 from app.models import Balance, Quote, Transaction
+from app.outcomes import record_outcome
 from app.services.balances import adjust_balance
 
 logger = logging.getLogger(__name__)
@@ -17,30 +19,17 @@ def execute_quote(
     session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID, idempotency_key: str
 ) -> Transaction:
     """Follows the steps in SPEC.md, "Execution". Their order matters."""
-    fields: dict[str, object] = {"quote_id": quote_id, "customer_id": customer_id}
-    try:
+    with record_outcome(
+        logger, "execution", EXECUTIONS, quote_id=quote_id, customer_id=customer_id
+    ) as result:
         quote = _lock_quote(session, quote_id, customer_id)
-        fields["quote_correlation_id"] = quote.correlation_id
+        result["quote_correlation_id"] = quote.correlation_id
         transaction, outcome = _execute(session, quote, idempotency_key)
-        fields["transaction_id"] = transaction.id
-    except AppError as exc:
-        _record(logging.INFO, exc.code, fields)
-        raise
-    except Exception:
-        _record(logging.ERROR, "internal_error", fields)
-        raise
-    _record(logging.INFO, outcome, fields)
-    return transaction
+        result |= {"outcome": outcome, "transaction_id": transaction.id}
+        return transaction
 
 
-def _record(level: int, outcome: str, fields: dict[str, object]) -> None:
-    EXECUTIONS.labels(outcome).inc()
-    logger.log(level, "execution", extra={"fields": {"outcome": outcome, **fields}})
-
-
-def _lock_quote(
-    session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID
-) -> Quote:
+def _lock_quote(session: Session, quote_id: uuid.UUID, customer_id: uuid.UUID) -> Quote:
     # 1. Lock the quote. Other requests for it wait here until this one finishes.
     quote = session.scalars(
         select(Quote)
@@ -49,7 +38,7 @@ def _lock_quote(
         .execution_options(populate_existing=True)
     ).one_or_none()
     if quote is None:
-        raise quote_not_found()
+        raise not_found("quote")
     return quote
 
 
@@ -75,19 +64,16 @@ def _execute(
         raise _already_executed()
 
     # 4. Lock balances in a fixed order, so opposite conversions cannot deadlock.
-    balances = dict(
-        session.execute(
-            select(Balance.currency, Balance.amount)
-            .where(
-                Balance.customer_id == customer_id,
-                Balance.currency.in_(
-                    [quote.source_currency, quote.destination_currency]
-                ),
-            )
-            .order_by(Balance.currency)
-            .with_for_update()
-        ).all()
+    rows = session.execute(
+        select(Balance.currency, Balance.amount)
+        .where(
+            Balance.customer_id == customer_id,
+            Balance.currency.in_([quote.source_currency, quote.destination_currency]),
+        )
+        .order_by(Balance.currency)
+        .with_for_update()
     )
+    balances = {currency: amount for currency, amount in rows}
     # Check expiry only now that nothing is left to wait for. clock_timestamp() is the
     # current time; now() would be when the transaction began, before any waiting.
     now = session.scalars(select(func.clock_timestamp())).one()
@@ -110,20 +96,11 @@ def _execute(
     try:
         session.add(transaction)
         session.flush()  # the ledger entries refer to it
-        adjust_balance(
-            session,
-            customer_id,
-            quote.source_currency,
-            -quote.source_amount,
-            transaction.id,
-        )
-        adjust_balance(
-            session,
-            customer_id,
-            quote.destination_currency,
-            quote.destination_amount,
-            transaction.id,
-        )
+        for currency, amount in (
+            (quote.source_currency, -quote.source_amount),
+            (quote.destination_currency, quote.destination_amount),
+        ):
+            adjust_balance(session, customer_id, currency, amount, transaction.id)
         quote.executed_at = now
         session.commit()
     except IntegrityError as exc:
@@ -136,7 +113,8 @@ def _execute(
 
 
 def _conflict(exc: IntegrityError) -> AppError | None:
-    match exc.orig.diag.constraint_name:
+    cause = exc.orig
+    match cause.diag.constraint_name if isinstance(cause, psycopg.Error) else None:
         case "uq_transactions_quote_id":
             return _already_executed()
         case "uq_transactions_customer_id_idempotency_key":
@@ -163,5 +141,5 @@ def _idempotency_conflict() -> AppError:
 def get_transaction(session: Session, transaction_id: uuid.UUID) -> Transaction:
     transaction = session.get(Transaction, transaction_id)
     if transaction is None:
-        raise AppError(404, "transaction_not_found", "Transaction not found.")
+        raise not_found("transaction")
     return transaction

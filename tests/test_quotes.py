@@ -61,6 +61,13 @@ def test_quote_is_priced_stored_and_readable(client, ask, customer_id, snapshot_
     assert again.json() == quote
 
 
+def test_amounts_are_always_shown_with_two_decimals(client, ask, snapshot_id):
+    quote = ask(source_amount="100").json()
+
+    assert quote["source_amount"] == "100.00"
+    assert client.get(f"/quotes/{quote['id']}").json() == quote
+
+
 def test_cross_quote_shows_both_legs(ask, snapshot_id):
     quote = ask(
         source_currency="KES", destination_currency="NGN", source_amount="13130"
@@ -68,7 +75,13 @@ def test_cross_quote_shows_both_legs(ask, snapshot_id):
 
     assert quote["destination_amount"] == "139986.00"
     legs = [
-        (x["source"], x["destination"], x["side"], Decimal(x["mid"]), Decimal(x["rate"]))
+        (
+            x["source"],
+            x["destination"],
+            x["side"],
+            Decimal(x["mid"]),
+            Decimal(x["rate"]),
+        )
         for x in quote["legs"]
     ]
     assert legs == [

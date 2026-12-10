@@ -19,6 +19,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.currency import Currency
 
+_CURRENCIES = ", ".join(f"'{currency}'" for currency in Currency)
+
 
 class Base(DeclarativeBase):
     pass
@@ -38,9 +40,7 @@ class Balance(Base):
     __tablename__ = "balances"
     __table_args__ = (
         CheckConstraint("amount >= 0", name="ck_balances_amount_non_negative"),
-        CheckConstraint(
-            "currency IN ('EUR', 'KES', 'NGN', 'USD')", name="ck_balances_currency"
-        ),
+        CheckConstraint(f"currency IN ({_CURRENCIES})", name="ck_balances_currency"),
     )
 
     customer_id: Mapped[uuid.UUID] = mapped_column(
@@ -89,8 +89,8 @@ class Quote(Base):
             name="ck_quotes_amounts_positive",
         ),
         CheckConstraint(
-            "source_currency IN ('EUR', 'KES', 'NGN', 'USD')"
-            " AND destination_currency IN ('EUR', 'KES', 'NGN', 'USD')"
+            f"source_currency IN ({_CURRENCIES})"
+            f" AND destination_currency IN ({_CURRENCIES})"
             " AND source_currency <> destination_currency",
             name="ck_quotes_currencies",
         ),

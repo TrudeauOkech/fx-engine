@@ -1,9 +1,9 @@
 import json
 import logging
 import logging.config
-import os
 from datetime import UTC, datetime
 
+from app.config import get_settings
 from app.correlation import current_correlation_id
 
 
@@ -39,7 +39,7 @@ def configure_logging() -> None:
             },
             "root": {
                 "handlers": ["stdout"],
-                "level": os.environ.get("LOG_LEVEL", "INFO").upper(),
+                "level": get_settings().log_level,
             },
             "loggers": {
                 # Send uvicorn's own logs through the JSON handler, except its access

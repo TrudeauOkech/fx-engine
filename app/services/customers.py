@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.currency import Currency
-from app.errors import customer_not_found
+from app.errors import not_found
 from app.models import Balance, Customer
 from app.services.balances import adjust_balance
 
@@ -27,7 +27,7 @@ def get_balances(session: Session, customer_id: uuid.UUID) -> list[Balance]:
         .order_by(Balance.currency)
     ).all()
     if not balances:
-        raise customer_not_found()
+        raise not_found("customer")
     return list(balances)
 
 
@@ -36,6 +36,6 @@ def credit_balance(
 ) -> Balance:
     balance = adjust_balance(session, customer_id, currency, amount)
     if balance is None:
-        raise customer_not_found()
+        raise not_found("customer")
     session.commit()
     return balance

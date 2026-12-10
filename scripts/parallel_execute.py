@@ -1,6 +1,6 @@
 """Send 50 simultaneous executions of one quote to a running server.
 
-    uv run python scripts/parallel_execute.py [base-url]
+uv run python scripts/parallel_execute.py [base-url]
 """
 
 import asyncio
@@ -60,7 +60,9 @@ async def check(client: httpx.AsyncClient, label: str, keys: list[str]) -> None:
 async def main() -> None:
     base_url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
     limits = httpx.Limits(max_connections=REQUESTS)
-    async with httpx.AsyncClient(base_url=base_url, timeout=30, limits=limits) as client:
+    async with httpx.AsyncClient(
+        base_url=base_url, timeout=30, limits=limits
+    ) as client:
         await check(client, "same key      ", ["key"] * REQUESTS)
         await check(client, "different keys", [f"key-{i}" for i in range(REQUESTS)])
 

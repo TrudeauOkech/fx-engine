@@ -396,9 +396,7 @@ def test_quote_that_expires_while_waiting_for_its_lock_is_refused(
             ),
             {"id": quote_id},
         )
-        waiting = pool.submit(
-            in_parallel, execution(quote_id, customer_id, "key-1")
-        )
+        waiting = pool.submit(in_parallel, execution(quote_id, customer_id, "key-1"))
         wait_until_blocked(session)
         # Expires after the waiter's transaction began, but before it gets the lock.
         holder.execute(
@@ -503,23 +501,29 @@ def test_error_between_debit_and_credit_changes_nothing(
     assert_untouched(session, customer_id, quote_id)
 
 
-def test_database_failing_right_after_commit_does_not_hide_the_result(
-    session, customer_id, quote_id
-):
+def test_nothing_is_read_after_commit(customer_id, quote_id):
+    """So a database failing at that point cannot hide that the money moved."""
+    after_commit = None
+
+    def on_commit(conn):
+        nonlocal after_commit
+        after_commit = []
+
+    def on_statement(conn, cursor, statement, *_):
+        if after_commit is not None:
+            after_commit.append(statement)
+
     with new_session() as own_session:
-        transaction = execute_quote(own_session, quote_id, customer_id, "key-1")
-        statements = []
-
-        def record(conn, cursor, statement, *_):
-            statements.append(statement)
-
-        event.listen(get_engine(), "before_cursor_execute", record)
+        event.listen(get_engine(), "commit", on_commit)
+        event.listen(get_engine(), "before_cursor_execute", on_statement)
         try:
+            transaction = execute_quote(own_session, quote_id, customer_id, "key-1")
             TransactionOut.model_validate(transaction)
         finally:
-            event.remove(get_engine(), "before_cursor_execute", record)
+            event.remove(get_engine(), "commit", on_commit)
+            event.remove(get_engine(), "before_cursor_execute", on_statement)
 
-    assert statements == []  # building the response needs no database
+    assert after_commit == []
 
 
 def test_waiting_too_long_for_a_lock_changes_nothing(session, customer_id, quote_id):

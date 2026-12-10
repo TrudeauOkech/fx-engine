@@ -42,7 +42,9 @@ def test_kes_ngn_cross_rate_is_wildly_wrong(load):
     code = load()
     ngn = convert(code, "KES", "NGN", 100)
     kes = convert(code, "NGN", "KES", 100)
-    print(f"\n100 KES pays {ngn} NGN (fair: 1142.86); 100 NGN pays {kes} KES (fair: 8.75)")
+    print(
+        f"\n100 KES pays {ngn} NGN (fair: 1142.86); 100 NGN pays {kes} KES (fair: 8.75)"
+    )
 
     assert ngn > 16_000 * D("1142.86")
     assert kes > 2_000_000 * D("8.75")
@@ -81,20 +83,20 @@ def test_parallel_requests_execute_one_quote_repeatedly(
 ONE_EXECUTION = [
     (
         "fx",
-        '''                conn.execute(
+        """                conn.execute(
                     "UPDATE quotes SET executed = 1, executed_at = ? "
                     "WHERE id = ?",
                     (now.isoformat(), quote_id),
                 )
-''',
-        '''                updated = conn.execute(
+""",
+        """                updated = conn.execute(
                     "UPDATE quotes SET executed = 1, executed_at = ? "
                     "WHERE id = ? AND executed = 0",
                     (now.isoformat(), quote_id),
                 ).rowcount
                 if updated == 0:
                     raise ValueError("quote already executed")
-''',
+""",
     ),
     (
         "db",
@@ -142,15 +144,15 @@ PRICING = [
     ("fx", 'return direct["sell"]', 'return direct["buy"]'),
     (
         "fx",
-        '''            mid = (inverse["buy"] + inverse["sell"]) / 2
+        """            mid = (inverse["buy"] + inverse["sell"]) / 2
             return Decimal("1") / mid
-''',
-        '''            return Decimal("1") / inverse["sell"]
-''',
+""",
+        """            return Decimal("1") / inverse["sell"]
+""",
     ),
     (
         "fx",
-        '''        leg1 = self.rates.get(f"{from_ccy}/USD") or self.rates.get(
+        """        leg1 = self.rates.get(f"{from_ccy}/USD") or self.rates.get(
             f"USD/{from_ccy}"
         )
         leg2 = self.rates.get(f"USD/{to_ccy}") or self.rates.get(
@@ -158,12 +160,12 @@ PRICING = [
         )
         if leg1 and leg2:
             return leg1["sell"] * leg2["sell"]
-''',
-        '''        if "USD" not in (from_ccy, to_ccy):
+""",
+        """        if "USD" not in (from_ccy, to_ccy):
             return self._effective_rate(from_ccy, "USD") * self._effective_rate(
                 "USD", to_ccy
             )
-''',
+""",
     ),
 ]
 
