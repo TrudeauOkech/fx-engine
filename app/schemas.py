@@ -1,11 +1,13 @@
 import re
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from app.currency import Currency
+from app.services.rates import RefreshOutcome
 
 _AMOUNT = re.compile(r"[0-9]{1,13}(\.[0-9]{1,2})?")
 
@@ -42,3 +44,27 @@ class BalancesOut(BaseModel):
 class CreditIn(BaseModel):
     currency: Currency
     amount: Amount
+
+
+class PairRateOut(BaseModel):
+    """1 base = mid units of quote. Customers sell base at bid and buy it at ask."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    base: Currency
+    quote: Currency
+    mid: Decimal
+    bid: Decimal
+    ask: Decimal
+
+
+class RatesOut(BaseModel):
+    provider_as_of: datetime
+    fetched_at: datetime
+    stale: bool
+    spread: Decimal
+    pairs: list[PairRateOut]
+
+
+class RefreshOut(BaseModel):
+    outcome: RefreshOutcome

@@ -14,14 +14,12 @@ RATE_SCALE = Decimal("1E-12")
 _CONTEXT = Context(prec=80, rounding=ROUND_DOWN)
 
 # (base, quote): the mid is how many units of quote one unit of base buys.
-_PAIRS = frozenset(
-    {
-        (Currency.USD, Currency.EUR),
-        (Currency.USD, Currency.KES),
-        (Currency.USD, Currency.NGN),
-        (Currency.EUR, Currency.KES),
-        (Currency.EUR, Currency.NGN),
-    }
+_PAIRS = (
+    (Currency.USD, Currency.EUR),
+    (Currency.USD, Currency.KES),
+    (Currency.USD, Currency.NGN),
+    (Currency.EUR, Currency.KES),
+    (Currency.EUR, Currency.NGN),
 )
 
 
@@ -40,6 +38,15 @@ class AmountTooSmallError(PricingError):
 class Side(StrEnum):
     BID = "bid"  # the customer sells the base: multiply
     ASK = "ask"  # the customer buys the base: divide
+
+
+@dataclass(frozen=True)
+class PairRate:
+    base: Currency
+    quote: Currency
+    mid: Decimal
+    bid: Decimal
+    ask: Decimal
 
 
 @dataclass(frozen=True)
@@ -89,10 +96,17 @@ def price(
     return Price(credit, effective_rate, legs)
 
 
+def all_pair_rates(
+    usd_rates: Mapping[Currency, Decimal], spread: Decimal
+) -> list[PairRate]:
+    with localcontext(_CONTEXT):
+        return [_pair_rate(base, quote, usd_rates, spread) for base, quote in _PAIRS]
+
+
 def _route(
     source: Currency, destination: Currency
 ) -> tuple[tuple[Currency, Currency], ...]:
-    if {(source, destination), (destination, source)} & _PAIRS:
+    if (source, destination) in _PAIRS or (destination, source) in _PAIRS:
         return ((source, destination),)
     return ((source, Currency.USD), (Currency.USD, destination))
 
@@ -104,15 +118,20 @@ def _leg(
     spread: Decimal,
 ) -> Leg:
     if (source, destination) in _PAIRS:
-        mid = _mid(source, destination, usd_rates)
-        return Leg(source, destination, mid, Side.BID, mid * (1 - spread))
-    mid = _mid(destination, source, usd_rates)
-    return Leg(source, destination, mid, Side.ASK, mid * (1 + spread))
+        pair = _pair_rate(source, destination, usd_rates, spread)
+        return Leg(source, destination, pair.mid, Side.BID, pair.bid)
+    pair = _pair_rate(destination, source, usd_rates, spread)
+    return Leg(source, destination, pair.mid, Side.ASK, pair.ask)
 
 
-def _mid(
-    base: Currency, quote: Currency, usd_rates: Mapping[Currency, Decimal]
-) -> Decimal:
+def _pair_rate(
+    base: Currency,
+    quote: Currency,
+    usd_rates: Mapping[Currency, Decimal],
+    spread: Decimal,
+) -> PairRate:
     if base == Currency.USD:
-        return usd_rates[quote]
-    return (usd_rates[quote] / usd_rates[base]).quantize(RATE_SCALE, ROUND_HALF_UP)
+        mid = usd_rates[quote]
+    else:
+        mid = (usd_rates[quote] / usd_rates[base]).quantize(RATE_SCALE, ROUND_HALF_UP)
+    return PairRate(base, quote, mid, mid * (1 - spread), mid * (1 + spread))

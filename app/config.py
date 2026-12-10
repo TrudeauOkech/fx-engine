@@ -1,7 +1,58 @@
 import os
+from dataclasses import dataclass, field
+from datetime import timedelta
+from decimal import Decimal
+from functools import lru_cache
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://fx:fx@localhost:5544/fx"
 
 
 def database_url() -> str:
     return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+
+def _seconds(name: str, default: int) -> float:
+    value = float(os.environ.get(name, default))
+    if not 0 < value < float("inf"):
+        raise ValueError(f"{name} must be a positive number of seconds")
+    return value
+
+
+def _age(name: str, default: int) -> timedelta:
+    return timedelta(seconds=_seconds(name, default))
+
+
+def _spread() -> Decimal:
+    spread = Decimal(os.environ.get("FX_SPREAD", "0.01"))
+    if not spread.is_finite() or not 0 <= spread < 1:
+        raise ValueError("FX_SPREAD must be at least 0 and below 1")
+    return spread
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Defaults come from SPEC.md; each can be overridden by environment variable."""
+
+    spread: Decimal = field(default_factory=_spread)
+    rates_url: str = field(
+        default_factory=lambda: os.environ.get(
+            "FX_RATES_URL", "https://open.er-api.com/v6/latest/USD"
+        )
+    )
+    rates_timeout: float = field(
+        default_factory=lambda: _seconds("FX_RATES_TIMEOUT_SECONDS", 5)
+    )
+    refresh_interval: float = field(
+        default_factory=lambda: _seconds("FX_REFRESH_INTERVAL_SECONDS", 3600)
+    )
+    max_fetch_age: timedelta = field(
+        default_factory=lambda: _age("FX_MAX_FETCH_AGE_SECONDS", 2 * 3600)
+    )
+    max_provider_age: timedelta = field(
+        default_factory=lambda: _age("FX_MAX_PROVIDER_AGE_SECONDS", 48 * 3600)
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

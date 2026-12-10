@@ -1,0 +1,228 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import scheduler
+from app.currency import Currency
+from app.db import get_engine
+from app.errors import AppError
+from app.main import app
+from app.models import RateSnapshot
+from app.provider import ProviderError, ProviderRates, get_provider
+from app.services.rates import RefreshOutcome, get_fresh_snapshot, refresh_rates
+
+NOW = datetime.now(UTC).replace(microsecond=0)
+
+
+class FakeProvider:
+    def __init__(self, result):
+        self.result = result
+
+    def fetch(self):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def rates(as_of=NOW, ngn="1400"):
+    return ProviderRates(
+        as_of,
+        {
+            Currency.EUR: Decimal("0.8"),
+            Currency.KES: Decimal("130"),
+            Currency.NGN: Decimal(ngn),
+        },
+    )
+
+
+def refresh(session, result):
+    return refresh_rates(session, FakeProvider(result))
+
+
+def snapshots(session):
+    session.expire_all()
+    return session.scalars(
+        select(RateSnapshot).order_by(RateSnapshot.provider_as_of)
+    ).all()
+
+
+def set_age(session, column, age):
+    session.execute(
+        text(f"UPDATE rate_snapshots SET {column} = clock_timestamp() - :age"),
+        {"age": age},
+    )
+    session.commit()
+
+
+def test_new_update_becomes_the_latest(session):
+    assert refresh(session, rates(NOW - timedelta(days=1))) == RefreshOutcome.STORED
+    assert refresh(session, rates(NOW, ngn="1500")) == RefreshOutcome.STORED
+
+    assert [s.ngn for s in snapshots(session)] == [Decimal("1400"), Decimal("1500")]
+    assert get_fresh_snapshot(session).ngn == Decimal("1500")
+
+
+def test_same_timestamp_renews_fetch_time_without_changing_rates(session):
+    refresh(session, rates())
+    set_age(session, "fetched_at", timedelta(hours=3))
+    with pytest.raises(AppError):
+        get_fresh_snapshot(session)
+
+    assert refresh(session, rates(ngn="9999")) == RefreshOutcome.RENEWED
+
+    (only,) = snapshots(session)
+    assert only.ngn == Decimal("1400")
+    assert get_fresh_snapshot(session).id == only.id
+
+
+@pytest.mark.parametrize(
+    "failure", [ProviderError("down"), rates(NOW - timedelta(seconds=1), ngn="1")]
+)
+def test_failed_or_older_update_keeps_the_last_snapshot(session, caplog, failure):
+    refresh(session, rates())
+    (before,) = snapshots(session)
+    fetched_at = before.fetched_at
+
+    with pytest.raises(AppError) as caught:
+        refresh(session, failure)
+
+    assert (caught.value.status, caught.value.code) == (503, "rate_refresh_failed")
+    assert "keeping last snapshot" in caplog.text
+    (after,) = snapshots(session)
+    assert (after.ngn, after.fetched_at) == (Decimal("1400"), fetched_at)
+    assert get_fresh_snapshot(session).ngn == Decimal("1400")
+
+
+def test_no_transaction_is_open_during_the_fetch(session):
+    class Spy(FakeProvider):
+        def fetch(self):
+            self.in_transaction = session.in_transaction()
+            return super().fetch()
+
+    spy = Spy(rates())
+    refresh_rates(session, spy)
+    assert spy.in_transaction is False
+
+
+def test_parallel_refreshes_store_one_snapshot(session):
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    class Together(FakeProvider):
+        def fetch(self):
+            barrier.wait(timeout=10)
+            return super().fetch()
+
+    def run(_):
+        with Session(get_engine()) as own:
+            refresh_rates(own, Together(rates()))
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(run, range(workers)))
+
+    assert session.scalar(select(func.count()).select_from(RateSnapshot)) == 1
+
+
+def test_no_snapshot_is_unavailable(session):
+    with pytest.raises(AppError) as caught:
+        get_fresh_snapshot(session)
+    assert (caught.value.status, caught.value.code) == (503, "rates_unavailable")
+
+
+@pytest.mark.parametrize(
+    ("column", "limit"),
+    [("fetched_at", timedelta(hours=2)), ("provider_as_of", timedelta(hours=48))],
+)
+def test_freshness_limits(session, column, limit):
+    refresh(session, rates())
+
+    set_age(session, column, limit - timedelta(minutes=1))
+    get_fresh_snapshot(session)
+
+    set_age(session, column, limit + timedelta(seconds=1))
+    with pytest.raises(AppError) as caught:
+        get_fresh_snapshot(session)
+    assert (caught.value.status, caught.value.code) == (503, "rates_stale")
+
+
+@pytest.mark.parametrize("column", ["eur", "kes", "ngn"])
+def test_database_rejects_non_positive_rates(session, column):
+    refresh(session, rates())
+    with pytest.raises(IntegrityError) as caught:
+        session.execute(text(f"UPDATE rate_snapshots SET {column} = 0"))
+    assert caught.value.orig.diag.constraint_name == "ck_rate_snapshots_positive"
+
+
+@pytest.fixture
+def provider():
+    fake = FakeProvider(rates())
+    app.dependency_overrides[get_provider] = lambda: fake
+    yield fake
+    app.dependency_overrides.clear()
+
+
+def test_rates_api(client, provider):
+    assert client.get("/rates").status_code == 503
+
+    assert client.post("/rates/refresh").json() == {"outcome": "stored"}
+    assert client.post("/rates/refresh").json() == {"outcome": "renewed"}
+
+    data = client.get("/rates").json()
+    assert data["stale"] is False
+    pairs = {p["base"] + p["quote"]: p for p in data["pairs"]}
+    assert set(pairs) == {"USDEUR", "USDKES", "USDNGN", "EURKES", "EURNGN"}
+    usd_kes = pairs["USDKES"]
+    assert all(isinstance(usd_kes[k], str) for k in ("mid", "bid", "ask"))
+    assert Decimal(usd_kes["mid"]) == 130
+    assert Decimal(usd_kes["bid"]) == Decimal("128.70")
+    assert Decimal(usd_kes["ask"]) == Decimal("131.30")
+    assert Decimal(pairs["EURKES"]["mid"]) == Decimal("162.5")
+
+
+def test_refresh_failure_hides_provider_details(client, provider):
+    provider.result = ProviderError("secret-host refused")
+
+    response = client.post("/rates/refresh")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "rate_refresh_failed"
+    assert "secret-host" not in response.text
+
+
+def test_stale_rates_are_still_visible_but_flagged(client, provider, session):
+    client.post("/rates/refresh")
+    set_age(session, "fetched_at", timedelta(hours=3))
+
+    response = client.get("/rates")
+
+    assert response.status_code == 200
+    assert response.json()["stale"] is True
+
+
+def test_scheduler_runs_at_startup_and_survives_failures(database, monkeypatch):
+    calls = []
+    third_call = threading.Event()
+
+    def next_provider():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected bug")
+        if len(calls) == 2:
+            return FakeProvider(ProviderError("down"))
+        third_call.set()
+        return FakeProvider(rates())
+
+    monkeypatch.setattr(scheduler, "get_provider", next_provider)
+    monkeypatch.setattr(
+        "app.main.refresh_forever", lambda _: scheduler.refresh_forever(0.01)
+    )
+
+    with TestClient(app):
+        assert third_call.wait(timeout=10)
