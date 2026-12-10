@@ -1,12 +1,13 @@
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.currency import Currency
 from app.errors import customer_not_found
 from app.models import Balance, Customer
+from app.services.balances import adjust_balance
 
 
 def create_customer(session: Session) -> Customer:
@@ -33,16 +34,11 @@ def get_balances(session: Session, customer_id: uuid.UUID) -> list[Balance]:
 def credit_balance(
     session: Session, customer_id: uuid.UUID, currency: Currency, amount: Decimal
 ) -> Balance:
-    # Adding in SQL keeps parallel credits from overwriting each other.
-    balance = session.scalars(
-        update(Balance)
-        .where(Balance.customer_id == customer_id, Balance.currency == currency)
-        .values(amount=Balance.amount + amount)
-        .returning(Balance)
-    ).one_or_none()
+    balance = adjust_balance(session, customer_id, currency, amount)
     if balance is None:
         raise customer_not_found()
     # Load before commit: the default expire-on-commit would re-read a later value.
+    session.flush()
     session.expunge(balance)
     session.commit()
     return balance

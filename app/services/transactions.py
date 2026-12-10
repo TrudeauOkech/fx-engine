@@ -1,15 +1,14 @@
 import logging
 import uuid
-from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.errors import AppError, quote_not_found
 from app.metrics import EXECUTIONS
 from app.models import Balance, Quote, Transaction
-
+from app.services.balances import adjust_balance
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +97,6 @@ def _execute(
         raise AppError(409, "insufficient_funds", "The source balance is too low.")
 
     # 5. Move the money and record it.
-    _adjust(session, customer_id, quote.source_currency, -quote.source_amount)
-    _adjust(session, customer_id, quote.destination_currency, quote.destination_amount)
     transaction = Transaction(
         quote_id=quote.id,
         customer_id=customer_id,
@@ -110,9 +107,24 @@ def _execute(
         destination_amount=quote.destination_amount,
         executed_at=now,
     )
-    session.add(transaction)
-    quote.executed_at = now
     try:
+        session.add(transaction)
+        session.flush()  # the ledger entries refer to it
+        adjust_balance(
+            session,
+            customer_id,
+            quote.source_currency,
+            -quote.source_amount,
+            transaction.id,
+        )
+        adjust_balance(
+            session,
+            customer_id,
+            quote.destination_currency,
+            quote.destination_amount,
+            transaction.id,
+        )
+        quote.executed_at = now
         session.commit()
     except IntegrityError as exc:
         session.rollback()
@@ -121,16 +133,6 @@ def _execute(
             raise
         raise conflict from exc
     return transaction, "executed"
-
-
-def _adjust(
-    session: Session, customer_id: uuid.UUID, currency: str, amount: Decimal
-) -> None:
-    session.execute(
-        update(Balance)
-        .where(Balance.customer_id == customer_id, Balance.currency == currency)
-        .values(amount=Balance.amount + amount)
-    )
 
 
 def _conflict(exc: IntegrityError) -> AppError | None:

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.currency import Currency
 from app.db import get_engine
 from app.errors import AppError
-from app.models import Quote, Transaction
+from app.models import LedgerEntry, Quote, Transaction
 from app.services.customers import create_customer, credit_balance, get_balances
 from app.services.quotes import create_quote
 from app.services.transactions import execute_quote
@@ -69,7 +69,15 @@ def post(client, quote_id, customer_id, key="key-1"):
 def held(session, customer_id):
     session.rollback()  # start a new transaction, so this reads committed data
     session.expire_all()
-    return {b.currency: b.amount for b in get_balances(session, customer_id)}
+    amounts = {b.currency: b.amount for b in get_balances(session, customer_id)}
+    # Every balance these tests look at must also be explained by the ledger.
+    ledger = session.execute(
+        select(LedgerEntry.currency, func.sum(LedgerEntry.amount))
+        .where(LedgerEntry.customer_id == customer_id)
+        .group_by(LedgerEntry.currency)
+    ).all()
+    assert amounts == dict.fromkeys(amounts, Decimal(0)) | dict(ledger)
+    return amounts
 
 
 def balances(**amounts):
@@ -129,6 +137,21 @@ def test_execution_moves_the_quoted_amounts(client, session, customer_id, quote_
     read = client.get(f"/transactions/{body['id']}")
     assert read.status_code == 200
     assert read.json() == body
+
+
+def test_ledger_explains_each_change(client, session, customer_id, quote_id):
+    transaction_id = uuid.UUID(post(client, quote_id, customer_id).json()["id"])
+
+    entries = session.execute(
+        select(LedgerEntry.currency, LedgerEntry.amount, LedgerEntry.transaction_id)
+        .where(LedgerEntry.customer_id == customer_id)
+        .order_by(LedgerEntry.id)
+    ).all()
+    assert entries == [
+        ("USD", Decimal("1000.00"), None),  # the manual credit
+        ("USD", Decimal("-100.00"), transaction_id),
+        ("KES", Decimal("12870.00"), transaction_id),
+    ]
 
 
 def test_whole_balance_can_be_spent(client, session):

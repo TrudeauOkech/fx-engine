@@ -3,9 +3,12 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
     Numeric,
     String,
     UniqueConstraint,
@@ -131,3 +134,33 @@ class Transaction(Base):
     source_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
     destination_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
     executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LedgerEntry(Base):
+    """One change to a balance. Summing a customer's entries gives their balances."""
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["customer_id", "currency"],
+            ["balances.customer_id", "balances.currency"],
+            name="fk_ledger_entries_balance",
+        ),
+        CheckConstraint("amount <> 0", name="ck_ledger_entries_amount_non_zero"),
+        # NULLs are distinct, so a customer can still have many manual credits.
+        UniqueConstraint(
+            "transaction_id", "currency", name="uq_ledger_entries_transaction_currency"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    customer_id: Mapped[uuid.UUID]
+    currency: Mapped[str] = mapped_column(String(3))
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 2))
+    # NULL means a manual credit.
+    transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("transactions.id")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
