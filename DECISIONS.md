@@ -49,4 +49,7 @@ Claude Code ran these checks. I focused on reviewing the decisions.
 
 ## Time
 
-About 11 hours in total, including breaks. About 4 hours active: 2.5 planning and 1.5 building with Claude Code.
+- **Total time:** about 11 hours, including breaks.
+- **Active time:** about 4 hours:
+  - **Planning:** about 2.5 hours, before the first commit.
+  - **Building:** about 1.5 hours with Claude Code. The first version took about 45 minutes. After that, I changed several design decisions, and we did more testing, speed work and fixes.
